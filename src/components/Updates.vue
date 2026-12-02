@@ -4,7 +4,18 @@
       <div v-for="update in updates" :key="update.date" class="update-item">
         <div class="update-date">{{ update.date }}</div>
         <div class="update-content">
-          <p v-for="(item, index) in update.content" :key="index">{{ item }}</p>
+          <p v-for="(item, index) in update.content" :key="index">
+            <template v-for="(part, i) in parseContent(item)" :key="i">
+              <a
+                v-if="part.href"
+                class="update-inline-link"
+                :href="part.href"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ part.text }}</a>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </p>
         </div>
         <div v-if="update.images?.length" class="update-images">
           <img v-for="(img, i) in update.images" :key="i" :src="img" class="update-img" />
@@ -16,6 +27,20 @@
 
 <script setup>
 import { updates } from '../data/updates.js'
+
+const LINK_PATTERN = /\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g
+
+const parseContent = (line) => {
+  const parts = []
+  let last = 0
+  for (const match of String(line).matchAll(LINK_PATTERN)) {
+    if (match.index > last) parts.push({ text: line.slice(last, match.index) })
+    parts.push({ text: match[1], href: match[2] })
+    last = match.index + match[0].length
+  }
+  if (last < line.length) parts.push({ text: line.slice(last) })
+  return parts
+}
 </script>
 
 <style scoped>
@@ -49,6 +74,24 @@ import { updates } from '../data/updates.js'
   font-size: 0.9rem;
   line-height: 1.5;
   opacity: 0.9;
+}
+
+.update-inline-link {
+  color: #6fe0d8;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-thickness: 1px;
+  transition: color 0.15s ease;
+}
+
+.update-inline-link:hover {
+  color: #a5f0ea;
+}
+
+.update-inline-link:focus-visible {
+  outline: 2px solid #4ecdc4;
+  outline-offset: 2px;
+  border-radius: 3px;
 }
 
 .update-images {

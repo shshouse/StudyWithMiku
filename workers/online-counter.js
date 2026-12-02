@@ -230,6 +230,58 @@ const getCorsHeaders = (origin, env) => {
   }
 }
 
+export const getUserStats = async (db, userId) => {
+  if (!db || !userId) return null
+
+  try {
+    const summary = await db
+      .prepare(`
+        SELECT
+          COUNT(*) AS total,
+          MIN(created_at) AS first_at,
+          SUM(CASE WHEN content LIKE '[sticker:%' THEN 1 ELSE 0 END) AS stickers
+        FROM chat_messages
+        WHERE room_id = ? AND user_id = ?
+      `)
+      .bind(CHAT_ROOM_ID, userId)
+      .first()
+
+    if (!summary) return { messages: 0, stickers: 0, topSticker: null, firstMessageAt: '', daysTogether: 0 }
+
+    const topSticker = await db
+      .prepare(`
+        SELECT content, COUNT(*) AS uses
+        FROM chat_messages
+        WHERE room_id = ? AND user_id = ? AND content LIKE '[sticker:%'
+        GROUP BY content
+        ORDER BY uses DESC
+        LIMIT 1
+      `)
+      .bind(CHAT_ROOM_ID, userId)
+      .first()
+
+    const activeDays = await db
+      .prepare(`
+        SELECT COUNT(DISTINCT date(created_at / 1000, 'unixepoch', '+8 hours')) AS days
+        FROM chat_messages
+        WHERE room_id = ? AND user_id = ?
+      `)
+      .bind(CHAT_ROOM_ID, userId)
+      .first()
+
+    return {
+      messages: Number(summary.total) || 0,
+      stickers: Number(summary.stickers) || 0,
+      topSticker: topSticker ? String(topSticker.content) : null,
+      firstMessageAt: summary.first_at ? new Date(Number(summary.first_at)).toISOString() : '',
+      daysTogether: Number(activeDays?.days) || 0,
+    }
+  } catch (err) {
+    console.error('D1 user stats error:', err)
+    return null
+  }
+}
+
 const getCounterStub = (env) => {
   const id = env.ONLINE_COUNTER.idFromName(CHAT_ROOM_ID)
   return env.ONLINE_COUNTER.get(id)
@@ -789,6 +841,23 @@ export default {
           'Cache-Control': name ? 'public, max-age=86400' : 'no-store',
         },
       })
+    }
+
+    if (url.pathname === '/me/stats') {
+      if (!isOriginAllowed(origin, env)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+
+      const auth = await verifyActiveStudyToken(getBearerToken(request), env)
+      if (!auth) {
+        return jsonResponse({ error: '未授权' }, { status: 401, headers: getCorsHeaders(origin, env) })
+      }
+
+      const stats = await getUserStats(env.CHAT_DB, auth.userId)
+      if (!stats) {
+        return jsonResponse({ error: '统计暂不可用' }, { status: 503, headers: getCorsHeaders(origin, env) })
+      }
+      return jsonResponse(stats, { headers: getCorsHeaders(origin, env) })
     }
 
     if (url.pathname === '/count' || url.pathname === '/history') {

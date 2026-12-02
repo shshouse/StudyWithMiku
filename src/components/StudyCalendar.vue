@@ -14,7 +14,23 @@
         <span class="month-stat-value">{{ monthStats.totalPomodoros }}</span>
         <span class="month-stat-label">番茄数</span>
       </div>
+      <button
+        class="month-stat-item report-tile"
+        :disabled="isGenerating"
+        title="生成一张可以保存的年度回顾图"
+        @click="generateReport"
+      >
+        <span class="month-stat-value report-tile-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3v10"></path>
+            <path d="m8 9 4 4 4-4"></path>
+            <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+          </svg>
+        </span>
+        <span class="month-stat-label">{{ isGenerating ? '生成中' : '年度回顾' }}</span>
+      </button>
     </div>
+    <p v-if="reportMessage" class="report-message">{{ reportMessage }}</p>
 
     <!-- 月份导航 -->
     <div class="calendar-header">
@@ -117,14 +133,96 @@
 import { ref, computed, onUnmounted } from 'vue'
 import { useCalendar } from '../composables/useCalendar.js'
 import { useCountdown, getCountdownDays } from '../composables/useCountdown.js'
+import { useStudyAuth } from '../composables/useStudyAuth.js'
+import { SITE_SNAPSHOT } from '../data/siteSnapshot.js'
+import { getStickerId, getStickerUrl } from '../data/stickers.js'
+import { buildYearlyReport, defaultRange, toDateKey, renderReportImage, downloadCanvas } from '../services/reportImage.js'
+
+const props = defineProps({
+  stats: { type: Object, default: () => ({}) },
+  todos: { type: Array, default: () => [] },
+  siteDays: { type: Number, default: 0 },
+})
 
 const emit = defineEmits(['share-countdown'])
+
+const { token, username } = useStudyAuth()
+
+const WORKER_API = String(import.meta.env.VITE_WS_URL || '')
+  .replace(/^ws/, 'http')
+  .replace(/\/ws\/?$/, '')
+
+const isGenerating = ref(false)
+const reportMessage = ref('')
+
+const fetchChatStats = async (authToken) => {
+  if (!WORKER_API || !authToken) return null
+
+  try {
+    const response = await fetch(`${WORKER_API}/me/stats`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!response.ok) return null
+    const data = await response.json()
+    if (!data || typeof data.messages !== 'number') return null
+
+    return {
+      messages: data.messages,
+      stickers: data.stickers,
+      topSticker: getStickerId(data.topSticker),
+      daysTogether: data.daysTogether || 0,
+    }
+  } catch {
+    return null
+  }
+}
+
+const generateReport = async () => {
+  if (isGenerating.value) return
+  isGenerating.value = true
+  reportMessage.value = ''
+
+  try {
+    const chat = await fetchChatStats(token.value)
+    const range = defaultRange()
+    const report = buildYearlyReport({
+      dailyLog: dailyLog.value,
+      plans: plans.value,
+      todos: props.todos,
+      stats: props.stats,
+      chat: chat || {},
+      snapshot: SITE_SNAPSHOT,
+      siteInfo: { days: props.siteDays },
+      nickname: username.value,
+      start: range.start,
+      end: range.end,
+    })
+
+    if (report.totalSeconds === 0 && report.chat.messages === 0) {
+      reportMessage.value = '还没有学习记录，先专注一次吧'
+      return
+    }
+
+    const stickerId = report.chat.topSticker
+    const canvas = await renderReportImage(report, {
+      stickerUrl: stickerId ? getStickerUrl(stickerId) : '',
+    })
+    downloadCanvas(canvas, `study-with-miku-${toDateKey(new Date())}.png`)
+  } catch (error) {
+    console.error('Report image error:', error)
+    reportMessage.value = '图片生成失败，请稍后重试'
+  } finally {
+    isGenerating.value = false
+  }
+}
 
 const {
   year, month, calendarDays,
   prevMonth, nextMonth, goToday,
   getDayLog, getHeatLevel,
   monthStats, formatDate,
+  dailyLog, plans,
 } = useCalendar()
 
 const weekdays = ['日', '一', '二', '三', '四', '五', '六']
@@ -396,6 +494,53 @@ const formatTime = (seconds) => {
 .legend-block.heat-2 { background: rgba(57, 197, 187, 0.4); }
 .legend-block.heat-3 { background: rgba(46, 204, 113, 0.5); }
 .legend-block.heat-4 { background: rgba(46, 204, 113, 0.7); }
+
+.report-tile {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: rgba(78, 205, 196, 0.12);
+  border-color: rgba(78, 205, 196, 0.38);
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+}
+
+.report-tile:hover:not(:disabled) {
+  background: rgba(78, 205, 196, 0.2);
+  border-color: rgba(78, 205, 196, 0.6);
+}
+
+.report-tile:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.report-tile:focus-visible {
+  outline: 2px solid #4ecdc4;
+  outline-offset: 2px;
+}
+
+.report-tile:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.report-tile-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 1.2rem;
+}
+
+.report-tile-icon svg {
+  width: 1.05rem;
+  height: 1.05rem;
+}
+
+.report-message {
+  font-size: 0.72rem;
+  color: rgba(255, 255, 255, 0.6);
+  text-align: center;
+  margin: -0.5rem 0 0.8rem;
+}
 
 .countdown-section {
   margin-top: 1rem;

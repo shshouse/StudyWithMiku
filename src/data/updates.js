@@ -1,5 +1,17 @@
 export const updates = [
   {
+  date: '2026-12-2',
+  content: [
+    '建站一周年！＞﹏＜时间过得真的好快好快！',
+    '这一年里的各种数据都在[Study站年度总结](https://mikumod.com/forum/108)',
+    '1.准备了专属的fufu玩偶抽奖！可以加Q群参与ヽ(✿ﾟ▽ﾟ)ノ',
+    '2.学习日历：新增年度总结海报生成',
+  ],
+  images:[
+    '/update/miku16.jpg',
+  ]
+  },
+  {
   date: '2026-11-21',
   content: [
     '1.云同步：修复今日学习的显示错误',

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { OnlineCounter } from './online-counter.js'
+import worker, { OnlineCounter, getUserStats } from './online-counter.js'
 
 const NOW = 1700000000000
 const PERSISTENCE_ERROR = {
@@ -329,4 +329,151 @@ test('服务端不再按贴纸清单拦截，新增贴纸无需重新部署', as
 
   assert.equal(peer.sent.filter(payload => payload.type === 'chat').length, 1)
   assert.equal(peer.sent[0].message.content, '[sticker:21]')
+})
+
+function createStatsDb({ summary, topSticker, activeDays, queries = [] }) {
+  return {
+    prepare: sql => ({
+      bind: (...args) => ({
+        first: async () => {
+          queries.push({ sql, args })
+          if (sql.includes('GROUP BY content')) return topSticker ?? null
+          if (sql.includes('COUNT(DISTINCT')) return activeDays ?? null
+          return summary ?? null
+        },
+      }),
+    }),
+  }
+}
+
+test('未登录或缺少 D1 时用户统计返回空', async () => {
+  assert.equal(await getUserStats(undefined, 'user-1'), null)
+  assert.equal(await getUserStats(createStatsDb({}), ''), null)
+})
+
+test('用户统计按本人聚合，并给出最常用贴纸与首个发言时间', async () => {
+  const queries = []
+  const db = createStatsDb({
+    summary: { total: 120, first_at: NOW, stickers: 40 },
+    topSticker: { content: '[sticker:15]', uses: 18 },
+    activeDays: { days: 9 },
+    queries,
+  })
+  const stats = await getUserStats(db, 'user-1')
+
+  assert.deepEqual(stats, {
+    messages: 120,
+    stickers: 40,
+    topSticker: '[sticker:15]',
+    firstMessageAt: new Date(NOW).toISOString(),
+    daysTogether: 9,
+  })
+  assert.equal(queries.length, 3)
+  for (const query of queries) assert.deepEqual(query.args, ['global', 'user-1'])
+})
+
+test('本人没有发言时返回全零而不是 null', async () => {
+  const db = createStatsDb({ summary: null })
+
+  assert.deepEqual(await getUserStats(db, 'user-1'), {
+    messages: 0,
+    stickers: 0,
+    topSticker: null,
+    firstMessageAt: '',
+    daysTogether: 0,
+  })
+})
+
+test('D1 查询失败时用户统计返回 null 而不是抛错', async t => {
+  t.mock.method(console, 'error', () => {})
+  const db = {
+    prepare: () => ({
+      bind: () => ({
+        first: async () => {
+          throw new Error('D1 unavailable')
+        },
+      }),
+    }),
+  }
+  assert.equal(await getUserStats(db, 'user-1'), null)
+})
+
+import { createHmac } from 'node:crypto'
+
+const ALLOWED_ORIGIN = 'https://study.mikumod.com'
+
+const base64Url = (buffer) => Buffer.from(buffer).toString('base64')
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+function signTestToken({ sub, username }) {
+  const now = Math.floor(Date.now() / 1000)
+  const header = base64Url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+  const payload = base64Url(JSON.stringify({
+    sub, username, iss: 'mikumod', aud: 'study', iat: now, exp: now + 3600,
+  }))
+  const signature = base64Url(createHmac('sha256', 'test-secret').update(`${header}.${payload}`).digest())
+  return `${header}.${payload}.${signature}`
+}
+
+async function callStats(request, env) {
+  return worker.fetch(request, env)
+}
+
+test('统计接口拒绝非白名单来源', async () => {
+  const response = await callStats(
+    new Request('https://online.example.com/me/stats', { headers: { Origin: 'https://evil.example' } }),
+    { CHAT_DB: createStatsDb({ summary: null }) }
+  )
+
+  assert.equal(response.status, 403)
+})
+
+test('统计接口缺少令牌时返回未授权，不读取 D1', async () => {
+  const queries = []
+  const response = await callStats(
+    new Request('https://online.example.com/me/stats', { headers: { Origin: ALLOWED_ORIGIN } }),
+    { CHAT_DB: createStatsDb({ summary: null, queries }), STUDY_JWT_SECRET: 'test-secret' }
+  )
+
+  assert.equal(response.status, 401)
+  assert.equal(queries.length, 0)
+})
+
+test('统计接口在 D1 不可用时回报不可用，而不是返回零值', async t => {
+  t.mock.method(console, 'error', () => {})
+  const token = signTestToken({ sub: 'user-1', username: 'tester' })
+  const response = await callStats(
+    new Request('https://online.example.com/me/stats', {
+      headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}` },
+    }),
+    { STUDY_JWT_SECRET: 'test-secret' }
+  )
+
+  assert.equal(response.status, 503)
+  assert.deepEqual(await response.json(), { error: '统计暂不可用' })
+})
+
+test('统计接口带上合法令牌时返回本人聚合结果', async () => {
+  const token = signTestToken({ sub: 'user-1', username: 'tester' })
+  const db = createStatsDb({
+    summary: { total: 12, first_at: NOW, stickers: 3 },
+    topSticker: { content: '[sticker:15]', uses: 2 },
+    activeDays: { days: 4 },
+  })
+  const response = await callStats(
+    new Request('https://online.example.com/me/stats', {
+      headers: { Origin: ALLOWED_ORIGIN, Authorization: `Bearer ${token}` },
+    }),
+    { STUDY_JWT_SECRET: 'test-secret', CHAT_DB: db }
+  )
+
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('Access-Control-Allow-Origin'), ALLOWED_ORIGIN)
+  assert.deepEqual(await response.json(), {
+    messages: 12,
+    stickers: 3,
+    topSticker: '[sticker:15]',
+    firstMessageAt: new Date(NOW).toISOString(),
+    daysTogether: 4,
+  })
 })
