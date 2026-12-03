@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { buildMonthlyBreakdown, buildYearlyReport, defaultRange } from './reportImage.js'
+import { buildYearlyReport, defaultRange, heatLevel } from './reportImage.js'
 
 const RANGE = { start: '2025-12-02', end: '2026-12-01' }
 
@@ -118,20 +118,29 @@ test('超过全站最高记录时百分位为 100', () => {
   assert.equal(report.site.hoursPercentile, 100)
 })
 
-test('跨年窗口的月度分布从起始月连续排到结束月', () => {
-  const months = buildMonthlyBreakdown({
-    '2025-12-05': { studyTime: 3600, pomodoros: 1 },
-    '2026-01-06': { studyTime: 1800, pomodoros: 1 },
-    '2026-12-09': { studyTime: 600, pomodoros: 1 },
-  }, RANGE.start, RANGE.end)
+test('逐日数据只保留窗口内、已按天封顶的秒数', () => {
+  const report = buildYearlyReport(baseInput({
+    dailyLog: {
+      '2025-12-01': { studyTime: 3600 },
+      '2025-12-05': { studyTime: 1121400 },
+      '2026-12-01': { studyTime: 1800 },
+    },
+  }))
 
-  assert.equal(months.length, 13)
-  assert.equal(months[0].key, '2025-12')
-  assert.equal(months[0].seconds, 3600)
-  assert.equal(months[1].key, '2026-01')
-  assert.equal(months[1].seconds, 1800)
-  assert.equal(months[12].key, '2026-12')
-  assert.equal(months[12].seconds, 0)
+  assert.deepEqual(report.days, {
+    '2025-12-05': 86400,
+    '2026-12-01': 1800,
+  })
+})
+
+test('热力等级按四档时长切分', () => {
+  assert.equal(heatLevel(0), 0)
+  assert.equal(heatLevel(59), 1)
+  assert.equal(heatLevel(3600), 2)
+  assert.equal(heatLevel(7199), 2)
+  assert.equal(heatLevel(7200), 3)
+  assert.equal(heatLevel(14399), 3)
+  assert.equal(heatLevel(14400), 4)
 })
 
 test('计划和待办分别统计完成数', () => {

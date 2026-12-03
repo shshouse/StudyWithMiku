@@ -17,6 +17,9 @@ const BACKGROUNDS = [
   '/update/miku15.jpg',
   '/update/miku9.jpg',
   '/update/miku11.jpg',
+  '/update/miku4.jpg',
+  '/update/miku7.jpg',
+  '/update/miku10.jpg',
 ]
 
 const DAY_MS = 86400000
@@ -80,36 +83,20 @@ const findPercentile = (value, percentileTable) => {
   return Math.max(0, Math.min(99, low - 1))
 }
 
-export const buildMonthlyBreakdown = (dailyLog, start, end) => {
-  const months = []
-  const cursor = parseDateKey(start.slice(0, 7) + '-01')
-  const lastKey = end.slice(0, 7)
+const HEAT_COLORS = [
+  'rgba(255, 255, 255, 0.08)',
+  'rgba(57, 197, 187, 0.34)',
+  'rgba(57, 197, 187, 0.58)',
+  'rgba(46, 204, 113, 0.72)',
+  'rgba(46, 204, 113, 0.92)',
+]
 
-  while (toDateKey(cursor).slice(0, 7) <= lastKey) {
-    months.push({
-      key: `${cursor.getFullYear()}-${pad2(cursor.getMonth() + 1)}`,
-      label: `${cursor.getMonth() + 1}月`,
-      seconds: 0,
-      pomodoros: 0,
-      activeDays: 0,
-    })
-    cursor.setMonth(cursor.getMonth() + 1)
-  }
-
-  const index = new Map(months.map(month => [month.key, month]))
-
-  for (const [key, log] of Object.entries(dailyLog || {})) {
-    if (!inRange(key, start, end)) continue
-    const seconds = capSeconds(log?.studyTime)
-    if (seconds <= 0) continue
-    const month = index.get(key.slice(0, 7))
-    if (!month) continue
-    month.seconds += seconds
-    month.pomodoros += Number(log?.pomodoros) || 0
-    month.activeDays++
-  }
-
-  return months
+export const heatLevel = (seconds) => {
+  if (!seconds) return 0
+  if (seconds < 3600) return 1
+  if (seconds < 7200) return 2
+  if (seconds < 14400) return 3
+  return 4
 }
 
 export const defaultRange = (now = new Date()) => {
@@ -167,7 +154,7 @@ export const buildYearlyReport = ({
     activeDays: activeDates.length,
     longestStreak: getLongestStreak(activeDates),
     busiestDay,
-    months: buildMonthlyBreakdown(dailyLog, window.start, window.end),
+    days: Object.fromEntries(entries.map(item => [item.date, item.seconds])),
     plans: { total: planItems.length, done: planItems.filter(item => item?.done).length },
     todos: {
       total: Array.isArray(todos) ? todos.length : 0,
@@ -285,7 +272,6 @@ const layoutStats = (report) => {
 const drawReport = (ctx, report, sticker) => {
   const contentWidth = WIDTH - PADDING * 2
   const stats = layoutStats(report)
-  const months = report.months
   const hasChat = report.chat.messages > 0
   let y = PADDING
 
@@ -332,33 +318,56 @@ const drawReport = (ctx, report, sticker) => {
     y += 64
   }
 
-  drawText(ctx, '每月学习时长', PADDING, y, { weight: 700, size: 30 })
-  y += 46
+  drawText(ctx, '学习热力图', PADDING, y, { weight: 700, size: 30 })
+  y += 52
 
-  const chartHeight = 200
-  const maxSeconds = Math.max(1, ...months.map(month => month.seconds))
-  const slot = contentWidth / months.length
-  const barWidth = Math.min(46, slot - 10)
-  const baseline = y + chartHeight
+  const cell = 15
+  const step = 17
+  const gridLeft = PADDING + 30
+  const startDate = parseDateKey(report.range.start)
+  const totalDays = dayDiff(report.range.end, report.range.start) + 1
+  const lead = startDate.getDay()
 
-  months.forEach((month, index) => {
-    const barHeight = month.seconds > 0
-      ? Math.max(6, (month.seconds / maxSeconds) * (chartHeight - 20))
-      : 0
-    const x = PADDING + slot * index + (slot - barWidth) / 2
-    if (barHeight > 0) {
-      ctx.fillStyle = index === months.length - 1 ? ACCENT : 'rgba(63, 208, 198, 0.82)'
-      ctx.beginPath()
-      ctx.roundRect(x, baseline - barHeight, barWidth, barHeight, [6, 6, 0, 0])
-      ctx.fill()
-    }
-    drawText(ctx, month.label, PADDING + slot * index + slot / 2, baseline + 32, {
-      size: 20,
+  for (const row of [1, 3, 5]) {
+    drawText(ctx, ['日', '一', '二', '三', '四', '五', '六'][row], gridLeft - 8, y + row * step + 12, {
+      size: 14,
       color: MUTED,
-      align: 'center',
+      align: 'right',
     })
+  }
+
+  let lastLabelColumn = -3
+  for (let i = 0; i < totalDays; i++) {
+    const date = new Date(startDate)
+    date.setDate(startDate.getDate() + i)
+    if (date.getDate() !== 1 && i !== 0) continue
+    const column = Math.floor((lead + i) / 7)
+    if (column - lastLabelColumn < 3) continue
+    drawText(ctx, `${date.getMonth() + 1}月`, gridLeft + column * step, y - 14, { size: 15, color: MUTED })
+    lastLabelColumn = column
+  }
+
+  for (let i = 0; i < totalDays; i++) {
+    const date = new Date(startDate)
+    date.setDate(startDate.getDate() + i)
+    const slot = lead + i
+    ctx.fillStyle = HEAT_COLORS[heatLevel((report.days || {})[toDateKey(date)] || 0)]
+    ctx.beginPath()
+    ctx.roundRect(gridLeft + Math.floor(slot / 7) * step, y + (slot % 7) * step, cell, cell, 3)
+    ctx.fill()
+  }
+
+  const legendTop = y + 7 * step + 14
+  const legendLeft = WIDTH - PADDING - 5 * (cell + 4)
+  drawText(ctx, '少', legendLeft - 20, legendTop + 12, { size: 13, color: FAINT })
+  HEAT_COLORS.forEach((color, level) => {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    ctx.roundRect(legendLeft + level * (cell + 4), legendTop, cell, cell, 3)
+    ctx.fill()
   })
-  y = baseline + 102
+  drawText(ctx, '多', legendLeft + 5 * (cell + 4) + 2, legendTop + 12, { size: 13, color: FAINT })
+  y = legendTop + cell + 34
 
   if (report.busiestDay.date) {
     drawText(ctx, '最投入的一天', PADDING, y, { size: 24, color: MUTED, spacing: '1px' })
