@@ -72,7 +72,7 @@ export function useStudySync({ onDataMerged } = {}) {
             const result = await res.json()
             const data = readSnapshot(result.data)
             if (syncUserId === currentUserId) {
-                baseline = { data: data ? clone(data) : null, revision: data ? data.revision : 0 }
+                baseline = { data: data ? clone(data) : null, revision: data ? data.revision : null }
             }
             return data
         } catch (error) {
@@ -138,6 +138,18 @@ export function useStudySync({ onDataMerged } = {}) {
         if (res.status === 401) {
             markSessionExpired()
             throw new Error('登录状态已失效')
+        }
+        if (res.status === 400 && snapshot.stats && (snapshot.todos !== undefined || snapshot.settings !== undefined)) {
+            await fetch(`${MIKUMOD_API}/api/study/data`, {
+                method: 'PUT',
+                headers,
+                cache: 'no-store',
+                body: JSON.stringify({
+                    ...(snapshot.todos !== undefined ? { todos: snapshot.todos } : {}),
+                    ...(snapshot.settings !== undefined ? { settings: snapshot.settings } : {}),
+                }),
+            }).catch(() => null)
+            throw new Error('远端学习时长校验未通过')
         }
         if (!res.ok) throw new Error(`远端数据保存失败: ${res.status}`)
 
@@ -281,7 +293,10 @@ export function useStudySync({ onDataMerged } = {}) {
         }
 
         if (localHasData && !remoteHasData) {
-            await pushData(localStats, localTodos, localSettings)
+            const ok = await pushData(localStats, localTodos, localSettings)
+            if (!ok) {
+                return { autoMerged: true, applyRemote: remoteData }
+            }
             return { autoMerged: false }
         }
 
@@ -300,7 +315,10 @@ export function useStudySync({ onDataMerged } = {}) {
             { stats: remoteData.stats, todos: remoteData.todos, settings: remoteData.settings },
         )
         if (changed) {
-            await pushData(merged.stats, merged.todos, merged.settings)
+            const ok = await pushData(merged.stats, merged.todos, merged.settings)
+            if (!ok) {
+                return { autoMerged: true, applyRemote: { ...merged, stats: remoteData.stats } }
+            }
         }
         return { autoMerged: true, applyRemote: merged }
     }
