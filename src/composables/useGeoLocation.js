@@ -91,52 +91,86 @@ const resolveLocation = (countryCode, regionName, countryName) => {
   return COUNTRIES[cc] || countryName || countryCode || null
 }
 
+const GEO_TIMEOUT_MS = 4000
+
+// 境外网络访问 ipip 经常超时或限流，必须设超时，否则一次挂起会让整页定位一直为空
+const fetchJson = async (url) => {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), GEO_TIMEOUT_MS)
+  try {
+    const res = await fetch(url, { signal: controller.signal })
+    return res.ok ? await res.json() : null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const API_LIST = [
-  async () => {
-    const res = await fetch('https://myip.ipip.net/json')
-    if (!res.ok) return null
-    const d = await res.json()
-    if (d.ret !== 'ok' || !Array.isArray(d.data?.location)) return null
-    const [country, region] = d.data.location
-    if (country !== '中国') return country || null
-    if (['香港', '澳门', '台湾'].includes(region)) return `中国${region}`
-    return region ? resolveLocation('CN', region, country) : '中国'
+  {
+    name: 'ipip',
+    resolve: async () => {
+      const d = await fetchJson('https://myip.ipip.net/json')
+      if (d?.ret !== 'ok' || !Array.isArray(d.data?.location)) return null
+      const [country, region] = d.data.location
+      if (country !== '中国') return country || null
+      if (['香港', '澳门', '台湾'].includes(region)) return `中国${region}`
+      return region ? resolveLocation('CN', region, country) : '中国'
+    },
+  },
+  {
+    name: 'ipwho',
+    resolve: async () => {
+      const d = await fetchJson('https://ipwho.is/?lang=zh-CN')
+      if (!d?.success) return null
+      return resolveLocation(d.country_code, d.region, d.country)
+    },
   },
 ]
 
-export function useGeoLocation() {
-  const detect = async () => {
-    try {
-      const raw = sessionStorage.getItem(CACHE_KEY)
-      if (raw) {
-        const c = JSON.parse(raw)
-        if (Date.now() - c.ts < CACHE_TTL) {
-          location.value = c.v
-          return c.v
-        }
-        sessionStorage.removeItem(CACHE_KEY)
+const detectLocation = async () => {
+  try {
+    const raw = sessionStorage.getItem(CACHE_KEY)
+    if (raw) {
+      const c = JSON.parse(raw)
+      if (Date.now() - c.ts < CACHE_TTL) {
+        location.value = c.v
+        return c.v
       }
-    } catch {}
-
-    let fallback = ''
-    for (const api of API_LIST) {
-      try {
-        const result = await api()
-        if (result && result !== '中国') {
-          location.value = result
-          try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ v: result, ts: Date.now() })) } catch {}
-          return result
-        }
-        if (result === '中国' && !fallback) fallback = '中国'
-      } catch {}
+      sessionStorage.removeItem(CACHE_KEY)
     }
+  } catch {}
 
-    if (fallback) {
-      location.value = fallback
-      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ v: fallback, ts: Date.now() })) } catch {}
-      return fallback
+  let fallback = ''
+  for (const api of API_LIST) {
+    try {
+      const result = await api.resolve()
+      if (result && result !== '中国') {
+        location.value = result
+        try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ v: result, ts: Date.now() })) } catch {}
+        return result
+      }
+      if (result === '中国' && !fallback) fallback = '中国'
+    } catch (error) {
+      console.warn('地理位置解析失败', api.name, error)
     }
-    return ''
+  }
+
+  if (fallback) {
+    location.value = fallback
+    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ v: fallback, ts: Date.now() })) } catch {}
+    return fallback
+  }
+  return ''
+}
+
+let pendingDetect = null
+
+export function useGeoLocation() {
+  const detect = () => {
+    if (!pendingDetect) {
+      pendingDetect = detectLocation().finally(() => { pendingDetect = null })
+    }
+    return pendingDetect
   }
 
   return { location, detect }

@@ -488,6 +488,7 @@
   import { ref, computed, onMounted, onUnmounted, watch, reactive, nextTick } from 'vue'
   import { Timer, CheckSquare, Music, MessageSquare, Calendar, CloudUpload, History, Info } from 'lucide-vue-next'
   import { useOnlineCount } from '../composables/useOnlineCount.js'
+  import { useGeoLocation } from '../composables/useGeoLocation.js'
   import { useMusic } from '../composables/useMusic.js'
   import { fetchPlaylistName } from '../services/meting.js'
   import { setHoveringUI, getAPlayerInstance } from '../utils/eventBus.js'
@@ -541,6 +542,7 @@ const props = defineProps({
 
 const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
 const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
+const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
 const { playlistId, platform, bitrate, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
 const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, pushCalendar, fetchCalendar, pushAll } = useStudySync({
@@ -950,7 +952,7 @@ const shareCurrentSong = () => {
     cover: song.cover || '',
     playlistName: pn,
   })
-  if (sendChatMessage(payload)) {
+  if (sendChatMessage(payload, geoLocation.value)) {
     triggerSyncToastText('已分享到聊天室', '')
   }
 }
@@ -958,7 +960,7 @@ const shareCurrentSong = () => {
 const shareCountdownToChat = (c) => {
   if (!c || !c.title || !c.date) return
   const payload = buildCountdownShareMessage({ title: c.title, date: c.date })
-  if (payload && sendChatMessage(payload)) {
+  if (payload && sendChatMessage(payload, geoLocation.value)) {
     triggerSyncToastText('已分享到聊天室', '')
   }
 }
@@ -1434,6 +1436,10 @@ const onUIMouseEnter = () => { setHoveringUI(true) }
 const onUIMouseLeave = () => { setHoveringUI(false) }
 const onUITouchStart = () => { setHoveringUI(true) }
 const onUITouchEnd = () => { setHoveringUI(false) }
+
+onMounted(() => {
+  detectGeo()
+})
 
 onMounted(async () => {
   if (isLoggedIn.value && !isTokenExpired()) {
