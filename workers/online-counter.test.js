@@ -477,3 +477,23 @@ test('统计接口带上合法令牌时返回本人聚合结果', async () => {
     daysTogether: 4,
   })
 })
+
+test('共享地名表覆盖的国家可以通过位置校验', async t => {
+  t.mock.method(Date, 'now', () => NOW)
+  const db = createDb()
+  const { counter, sender, peer } = setup({ db })
+
+  await counter.handleChatMessage(sender, { content: '来自白俄罗斯', location: '白俄罗斯' })
+
+  assert.equal(peer.sent[0].message.location, '白俄罗斯')
+})
+
+test('表外的位置文本会被替换', async t => {
+  t.mock.method(Date, 'now', () => NOW)
+  const db = createDb()
+  const { counter, sender, peer } = setup({ db })
+
+  await counter.handleChatMessage(sender, { content: '随便写的位置', location: '随便写的位置' })
+
+  assert.equal(peer.sent[0].message.location, '黑客-艾鲁迪克')
+})

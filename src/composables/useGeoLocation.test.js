@@ -81,3 +81,12 @@ test('并发的 detect 共用同一个请求', async () => {
   assert.equal(b, '浙江')
   assert.equal(calls.length, 1)
 })
+
+test('ipip 返回表外地名时改走回退接口', async () => {
+  mockFetch({
+    'https://myip.ipip.net/json': () => jsonResponse({ ret: 'ok', data: { location: ['印度尼西亚', '雅加达', '', '', ''] } }),
+    'https://ipwho.is/?lang=zh-CN': () => jsonResponse({ success: true, country_code: 'ID', region: 'Jakarta', country: '印度尼西亚' }),
+  })
+  const { detect } = useGeoLocation()
+  assert.equal(await detect(), '印尼')
+})
