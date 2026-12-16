@@ -244,6 +244,7 @@
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { STICKER_IDS, getStickerId, getStickerUrl, buildStickerMessage } from '../data/stickers.js'
 import { parseMusicShareMessage, parseCountdownShareMessage, buildPicUrl } from '../data/musicShare.js'
+import { getActiveMetingApi } from '../services/meting.js'
 import { buildReplyMessage, parseReplyMessage } from '../data/replyMessage.js'
 import { getCountdownDays } from '../composables/useCountdown.js'
 import { useGeoLocation } from '../composables/useGeoLocation.js'
@@ -344,7 +345,7 @@ const getCountdownText = (content) => {
   return `已过 ${-days} 天 · ${c.date}`
 }
 
-const getMusicCover = (share) => buildPicUrl(import.meta.env.VITE_METING_API, share.platform, share.cover)
+const getMusicCover = (share) => buildPicUrl(getActiveMetingApi(), share.platform, share.cover)
 
 const onMusicShareClick = (share) => {
   if (typeof props.onPlaySharedSong === 'function') {

@@ -1,6 +1,6 @@
-const METING_API = import.meta.env.VITE_METING_API
 const DEFAULT_PLAYLIST_ID = '17543418420'
 const DEFAULT_BITRATE = '2000'
+const REQUEST_TIMEOUT_MS = 6000
 import { songNameMap } from '../data/songNameMap.js'
 
 export { DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE }
@@ -37,18 +37,61 @@ const normalizeSongs = (data, id) => data.map(song => {
   }
 })
 
-export const fetchPlaylist = async (server = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE) => {
-  try {
-    const response = await fetch(buildPlaylistUrl(METING_API, server, id, bitrate))
-    if (!response.ok) return []
+const env = import.meta.env || {}
+
+const readApiBases = () => {
+  return [...new Set([
+    env.VITE_METING_API_1 || env.VITE_METING_API,
+    env.VITE_METING_API_2,
+  ].filter(Boolean))]
+}
+
+export const createMetingClient = (apiBases) => {
+  let activeIndex = 0
+
+  const getActiveApi = () => apiBases[activeIndex] || ''
+
+  const requestPlaylist = async (apiBase, server, id, bitrate) => {
+    const response = await fetch(buildPlaylistUrl(apiBase, server, id, bitrate), {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const data = await response.json()
-    if (!Array.isArray(data) || data.length === 0) return []
-    return normalizeSongs(data, id)
-  } catch (error) {
-    console.error(`Meting API 错误:`, error)
+    if (!Array.isArray(data)) throw new Error('响应不是歌曲数组')
+    if (data.length === 0) throw new Error('歌单为空')
+    return data
+  }
+
+  const fetchPlaylist = async (server = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE) => {
+    if (apiBases.length === 0) {
+      console.error('Meting API 未配置')
+      return []
+    }
+
+    let lastError = null
+    for (let offset = 0; offset < apiBases.length; offset++) {
+      const index = (activeIndex + offset) % apiBases.length
+      const apiBase = apiBases[index]
+      try {
+        const data = await requestPlaylist(apiBase, server, id, bitrate)
+        activeIndex = index
+        return normalizeSongs(data, id)
+      } catch (error) {
+        lastError = error
+        console.warn('Meting API 请求失败', apiBase, error)
+      }
+    }
+    console.error('Meting API 全部不可用', lastError)
     return []
   }
+
+  return { fetchPlaylist, getActiveApi }
 }
+
+const defaultClient = createMetingClient(readApiBases())
+
+export const fetchPlaylist = defaultClient.fetchPlaylist
+export const getActiveMetingApi = defaultClient.getActiveApi
 
 export const getStoredConfig = () => {
   return {
@@ -61,7 +104,7 @@ export const saveConfig = (platform, id) => {
   localStorage.setItem('music_platform', platform)
   localStorage.setItem('music_id', id)
 }
-export const PLAYLIST_NAME_API = String(import.meta.env.VITE_WS_URL || '')
+export const PLAYLIST_NAME_API = String(env.VITE_WS_URL || '')
   .replace(/^ws/, 'http')
   .replace(/\/ws\/?$/, '')
 
