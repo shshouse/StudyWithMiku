@@ -71,4 +71,5 @@ export const recommendPlaylists = [
   },
 ]
 
-export const LATEST_PLAYLIST_VERSION = String(recommendPlaylists.length)
+// Use the content itself so edits and reordering also mark recommendations as updated.
+export const LATEST_PLAYLIST_VERSION = JSON.stringify(recommendPlaylists)

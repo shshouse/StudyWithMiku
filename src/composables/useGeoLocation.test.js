@@ -18,6 +18,16 @@ const mockFetch = (handlers) => {
   return calls
 }
 
+test.beforeEach(() => {
+  // Node 26 exposes sessionStorage too; don't let one case reuse another's cache.
+  const values = new Map()
+  globalThis.sessionStorage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, String(value)),
+    removeItem: key => values.delete(key),
+  }
+})
+
 test.afterEach(() => {
   globalThis.fetch = originalFetch
   console.warn = originalWarn

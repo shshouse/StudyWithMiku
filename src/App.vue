@@ -45,7 +45,6 @@
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useFullscreen } from '@vueuse/core'
 import 'aplayer/dist/APlayer.min.css'
-import { preloadVideos } from './utils/cache.js'
 import { setAPlayerInstance, setHoveringUI, isHoveringUI } from './utils/eventBus.js'
 import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
@@ -371,14 +370,6 @@ watch(showControls, (newValue) => {
 })
 
 onMounted(() => {
-  const preloadAllVideos = async () => {
-    try {
-      await preloadVideos(videos.filter(u => u !== videoSlots.value[0].src))
-      console.log('所有视频预加载完成')
-    } catch (error) {
-      console.error('视频预加载失败:', error)
-    }
-  }
   let APlayerCtor = null
   const loadAPlayer = async () => {
     try {
@@ -491,9 +482,9 @@ onMounted(() => {
     setupCrossfade(aplayer.value, () => syncMediaSession(true))
     syncMediaSession(true)
 
-    loadSongs().then(() => {
+    loadSongs().then((loaded) => {
       if (!aplayer.value) return
-      if (songs.value.length > 0) {
+      if (loaded === true && aplayer.value.list.audios.length === 0 && songs.value.length > 0) {
         aplayer.value.list.add(songs.value)
         if (savedMusicIndex > 0 && savedMusicIndex < songs.value.length) {
           aplayer.value.list.switch(savedMusicIndex)
@@ -554,7 +545,6 @@ onMounted(() => {
     }
   }
   document.addEventListener('visibilitychange', handleMediaSessionVisibilityChange)
-  preloadAllVideos()
   loadAPlayer()
 })
 

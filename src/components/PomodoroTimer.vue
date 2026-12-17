@@ -545,10 +545,11 @@ const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatEr
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
 const { playlistId, platform, bitrate, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
-const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, pushCalendar, fetchCalendar, pushAll } = useStudySync({
+const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, fetchCalendar, syncCalendar, pushAll } = useStudySync({
   onDataMerged: (data) => applyRemoteData(data),
+  onCalendarMerged: (data) => setCalendarData(data),
 })
-const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown()
+const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown({ onChange: () => triggerSync() })
 const { crossfadeEnabled, toggleCrossfade, fadeMusicOut, fadeMusicIn, duckMusicForNotification } = useCrossfade()
 const { recordStudyTime: calendarRecordStudy, recordPomodoro: calendarRecordPomodoro, getCalendarData, setCalendarData } = useCalendar()
 
@@ -637,25 +638,33 @@ const reLogin = () => {
 }
 
 let pushTimeout = null
+const accountDataReady = ref(true)
+let applyingRemote = false
 const withCountdownsSettings = () => ({ ...getPomodoroSettings(), countdowns: countdowns.value })
 const triggerSync = () => {
-  if (!isLoggedIn.value) return
+  if (!isLoggedIn.value || !accountDataReady.value || applyingRemote) return
   if (isLocalStudyOwnerMismatch()) return
   if (pushTimeout) clearTimeout(pushTimeout)
+  const owner = getCurrentStudyUserId()
   pushTimeout = setTimeout(() => {
+    if (!accountDataReady.value || owner !== getCurrentStudyUserId()) return
     pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
   }, 2000)
 }
 
 const manualSync = async () => {
-  if (!isLoggedIn.value) return
-  if (isLocalStudyOwnerMismatch()) return
+  if (!isLoggedIn.value || applyingRemote) return
+  if (!accountDataReady.value || isLocalStudyOwnerMismatch()) {
+    await loadAccountData()
+    return
+  }
   await pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
 }
 
 const applyRemoteData = (remote) => {
   if (!remote) return
-  if (remote.stats) { Object.assign(studyStats, remote.stats); saveStats(false) }
+  applyingRemote = true
+  if (remote.stats) { Object.assign(studyStats, createDefaultStats(), remote.stats); rollStudyDay(); saveStats(false) }
   if (remote.todos) { todos.value = remote.todos; saveTodos(false) }
   if (remote.settings) {
     const defaults = getDefaultPomodoroSettings()
@@ -666,13 +675,19 @@ const applyRemoteData = (remote) => {
     pauseMusicDuringBreak.value = settings.pauseMusicDuringBreak
     hidePomodoroOnIdle.value = settings.hidePomodoroOnIdle
     showHitokoto.value = settings.showHitokoto
-    timerMode.value = settings.timerMode || 'pomodoro'
+    const nextMode = settings.timerMode || 'pomodoro'
+    if (isRunning.value && timerMode.value !== nextMode) pauseTimer()
+    timerMode.value = nextMode
     pomodoroCount.value = clampPomodoroCount(settings.pomodoroCount)
     countdownDuration.value = settings.countdownDuration || 10
-    if (Array.isArray(settings.countdowns)) setCountdowns(settings.countdowns)
-    timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : minToSec(focusDuration.value)
+    setCountdowns(Array.isArray(settings.countdowns) ? settings.countdowns : [])
+    notificationVolume.value = settings.notificationVolume ?? 0.6
+    saveNotificationVolume(notificationVolume.value)
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+    if (!isRunning.value) timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : getPhaseDuration(currentStatus.value)
   }
   markLocalStudyOwner()
+  nextTick(() => { applyingRemote = false })
 }
 const resetPomodoroSettings = () => {
   const defaults = getDefaultPomodoroSettings()
@@ -684,31 +699,33 @@ const resetPomodoroSettings = () => {
   showHitokoto.value = defaults.showHitokoto
   timerMode.value = defaults.timerMode
   pomodoroCount.value = defaults.pomodoroCount
+  countdownDuration.value = defaults.countdownDuration
+  notificationVolume.value = defaults.notificationVolume
+  setCountdowns([])
+  saveNotificationVolume(notificationVolume.value)
+  saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
 }
 
 const inputPlaylistId = ref('')
 const selectedPlatform = ref(platform.value)
 const selectedBitrate = ref(bitrate.value)
 
-watch(selectedBitrate, (newVal) => {
+let bitrateChange = 0
+watch(selectedBitrate, async (newVal) => {
+  const request = ++bitrateChange
   const ap = getAPlayerInstance()
   const currentIndex = ap ? ap.list.index : -1
   const isPlaying = ap ? !ap.paused : false
-  setBitrate(newVal)
-  const checkAndReplace = () => {
-    const ap2 = getAPlayerInstance()
-    if (ap2 && songs.value.length > 0) {
-      ap2.list.clear()
-      ap2.list.add(songs.value)
-      if (currentIndex >= 0 && currentIndex < songs.value.length) {
-        ap2.list.switch(currentIndex)
-        if (isPlaying) {
-          setTimeout(() => { ap2.play() }, 100)
-        }
-      }
-    }
+  const loaded = await setBitrate(newVal)
+  if (loaded !== true || request !== bitrateChange) return
+  const currentPlayer = getAPlayerInstance()
+  if (!currentPlayer || !songs.value.length) return
+  currentPlayer.list.clear()
+  currentPlayer.list.add(songs.value)
+  if (currentIndex >= 0 && currentIndex < songs.value.length) {
+    currentPlayer.list.switch(currentIndex)
+    if (isPlaying) currentPlayer.play()
   }
-  setTimeout(checkAndReplace, 500)
 })
 const currentTab = ref('pomodoro')
 const currentHitokoto = ref({ text: '', source: '' })
@@ -738,7 +755,9 @@ const getCurrentStudyUserId = () => userId.value || getTokenUserId(token.value)
 const getLocalStudyOwnerId = () => localStorage.getItem(STUDY_DATA_OWNER_KEY) || ''
 const markLocalStudyOwner = () => {
   const currentUserId = getCurrentStudyUserId()
-  if (currentUserId) localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId)
+  if (currentUserId) {
+    try { localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId) } catch (error) { console.warn('保存学习数据归属失败', error) }
+  }
 }
 const isLocalStudyOwnerMismatch = () => {
   const currentUserId = getCurrentStudyUserId()
@@ -799,7 +818,7 @@ const addTodo = () => {
     showTodoTip(`最多添加 ${MAX_TODOS} 条待办`)
     return
   }
-  todos.value.unshift({ id: Date.now(), text, completed: false, pinned: false })
+  todos.value.unshift({ id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, completed: false, pinned: false })
   newTodoText.value = ''
   saveTodos()
 }
@@ -850,7 +869,11 @@ const loadStats = () => {
   return createDefaultStats()
 }
 const studyStats = reactive(loadStats())
-const saveStats = (sync = true) => { markLocalStudyOwner(); localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)); if (sync) triggerSync() }
+const saveStats = (sync = true) => {
+  markLocalStudyOwner()
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)) } catch (error) { console.warn('保存学习统计失败', error) }
+  if (sync) triggerSync()
+}
 const resetLocalStudyData = () => {
   Object.assign(studyStats, createDefaultStats())
   todos.value = []
@@ -865,6 +888,7 @@ const backupLocalStudyData = () => {
       stats: studyStats,
       todos: todos.value,
       calendar: getCalendarData(),
+      countdowns: countdowns.value,
       createdAt: new Date().toISOString(),
     }))
   } catch {}
@@ -907,10 +931,10 @@ const applyPlaylist = async () => {
   const existing = customPlaylists.value.find(x => x.platform === p && x.playlistId === id)
   addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
 }
-const resetPlaylist = async () => { inputPlaylistId.value = ''; await resetToLocal(); refreshPlayerList() }
+const resetPlaylist = async () => { inputPlaylistId.value = ''; if (await resetToLocal()) refreshPlayerList() }
 const applyRecommendPlaylist = async (item) => {
   const ok = await applyCustomPlaylist(item.platform, item.playlistId)
-  if (ok === null) return
+  if (ok !== true) return
   refreshPlayerList()
 }
 const applyCustomItem = (item) => {
@@ -993,7 +1017,7 @@ const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, 
 
   const ok = await applyCustomPlaylist(targetPlatform, targetId)
   if (ok === null) return
-  if (songs.value.length === 0) {
+  if (!ok || songs.value.length === 0) {
     triggerSyncToastText('歌单不可用', '')
     return
   }
@@ -1065,6 +1089,8 @@ let phaseEndTime = null
 let lastRecordedTimeLeft = 0
 let hitokotoInterval = null
 let wasMusicPlayingBeforeBreak = false
+let resumingVisibility = false
+let hiddenSince = document.visibilityState === 'hidden' ? Date.now() : null
 const isPageVisible = () => typeof document==='undefined'||document.visibilityState==='visible'
 const getPhaseDuration = (status = currentStatus.value) => {
   if (status === STATUS.FOCUS) return minToSec(focusDuration.value)
@@ -1104,19 +1130,19 @@ const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
     return
   }
   if (pauseMusicDuringBreak.value && wasMusicPlayingBeforeBreak && ap) {
-    fadeMusicIn(ap, null, 2, { immediate })
+    fadeMusicIn(ap, null, 2, { immediate, resumeFromBreak: true })
   }
   wasMusicPlayingBeforeBreak = false
 }
 const notifyPhaseComplete = (completedStatus, completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   const statusTextMap = { [STATUS.FOCUS]: '专注', [STATUS.BREAK]: '休息', [STATUS.LONG_BREAK]: '长休' }
   const alertMsg = `${statusTextMap[completedStatus]}已完成！`
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('番茄钟', { body: alertMsg, icon: '/favicon.ico' }) } catch(e) {}
 }
 const notifyCountdownComplete = (completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('倒计时', { body: '倒计时结束了！', icon: '/favicon.ico' }) } catch(e) {}
 }
@@ -1135,18 +1161,13 @@ const moveToNextPhase = (completedStatus, completedAt) => {
   timeLeft.value = getPhaseDuration(currentStatus.value)
   lastRecordedTimeLeft = timeLeft.value
   phaseEndTime = completedAt + timeLeft.value * 1000
-  updateMusicForPhaseTransition(completedStatus, completedAt)
 }
+
 
 watch(focusDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value === STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(STATUS.FOCUS); savePomodoroSettings(newVal, breakDuration.value, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch(breakDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value !== STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(currentStatus.value); savePomodoroSettings(focusDuration.value, newVal, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch([pauseMusicDuringBreak], () => { saveCurrentMusicPauseSettings(); triggerSync() })
-watch(hidePomodoroOnIdle, (newVal) => {
-  if (newVal) {
-    document.addEventListener('mousemove', handleGlobalMouseMove)
-  } else {
-    document.removeEventListener('mousemove', handleGlobalMouseMove)
-  }
+watch(hidePomodoroOnIdle, () => {
   saveCurrentMusicPauseSettings()
   triggerSync()
 })
@@ -1170,7 +1191,7 @@ watch(countdownDuration, (v) => {
   saveTimerSettings(timerMode.value, pomodoroCount.value, v)
   triggerSync()
 })
-watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value) })
+watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value); triggerSync() })
 
 const setHitokoto = async () => {
   currentHitokoto.value = getRandomQuote()
@@ -1286,9 +1307,12 @@ const timerUpdate = () => {
 
   if (completedPhases.length > 0) {
     const lastCompletion = completedPhases[completedPhases.length - 1]
-    const shouldNotify = completedPhases.length === 1
-      ? true
-      : !isPageVisible()
+    // Only reconcile the final phase, never replay missed transitions.
+    if (!resumingVisibility && completedPhases.length === 1) {
+      const effectiveCompletedStatus = currentStatus.value === STATUS.FOCUS ? STATUS.BREAK : STATUS.FOCUS
+      updateMusicForPhaseTransition(effectiveCompletedStatus, lastCompletion.completedAt)
+    }
+    const shouldNotify = !resumingVisibility && completedPhases.length === 1
     if (shouldNotify) notifyPhaseComplete(lastCompletion.completedStatus, lastCompletion.completedAt)
   }
 
@@ -1441,22 +1465,29 @@ onMounted(() => {
   detectGeo()
 })
 
-onMounted(async () => {
+let accountLoad = 0
+const loadAccountData = async () => {
+  const request = ++accountLoad
+  const owner = getCurrentStudyUserId()
+  const stillCurrent = () => request === accountLoad && owner === getCurrentStudyUserId() && isLoggedIn.value
   if (isLoggedIn.value && !isTokenExpired()) {
     try {
+      accountDataReady.value = false
       if (isLocalStudyOwnerMismatch()) {
         backupLocalStudyData()
         if (pushTimeout) {
           clearTimeout(pushTimeout)
           pushTimeout = null
         }
+        if (isRunning.value) pauseTimer()
+        resetLocalStudyData()
+        resetPomodoroSettings()
+        setCalendarData({ dailyLog: {}, plans: {} })
         const [remoteData, remoteCalendar] = await Promise.all([fetchRemoteData(), fetchCalendar()])
+        if (!stillCurrent()) return
         if (remoteData) {
           applyRemoteData(remoteData)
           if (!remoteData.settings) resetPomodoroSettings()
-        } else {
-          resetLocalStudyData()
-          resetPomodoroSettings()
         }
         setCalendarData(remoteCalendar)
         markLocalStudyOwner()
@@ -1464,41 +1495,25 @@ onMounted(async () => {
       } else {
         if (!getLocalStudyOwnerId()) markLocalStudyOwner()
         const { autoMerged, applyRemote } = await syncOnLogin(studyStats, todos.value, withCountdownsSettings())
+        if (!stillCurrent()) return
         if (applyRemote) applyRemoteData(applyRemote)
         if (autoMerged) triggerSyncToast()
-
-        const remoteCalendar = await fetchCalendar()
-        const local = getCalendarData()
-        const allDates = new Set([...Object.keys(remoteCalendar.dailyLog || {}), ...Object.keys(local.dailyLog || {})])
-        const mergedLog = {}
-        for (const date of allDates) {
-          const r = remoteCalendar.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          const l = local.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          mergedLog[date] = {
-            studyTime: Math.max(r.studyTime || 0, l.studyTime || 0),
-            pomodoros: Math.max(r.pomodoros || 0, l.pomodoros || 0),
-          }
-        }
-        const allPlanDates = new Set([...Object.keys(remoteCalendar.plans || {}), ...Object.keys(local.plans || {})])
-        const mergedPlans = {}
-        for (const date of allPlanDates) {
-          const seen = new Set()
-          mergedPlans[date] = []
-          for (const plan of [...(local.plans?.[date] || []), ...(remoteCalendar.plans?.[date] || [])]) {
-            const key = plan?.id ?? JSON.stringify(plan)
-            if (!seen.has(key)) {
-              seen.add(key)
-              mergedPlans[date].push(plan)
-            }
-          }
-        }
-        setCalendarData({ dailyLog: mergedLog, plans: mergedPlans })
-        await pushCalendar(mergedLog, mergedPlans)
+        const mergedCalendar = await syncCalendar(getCalendarData())
+        if (!stillCurrent()) return
+        setCalendarData(mergedCalendar)
       }
+      accountDataReady.value = true
     } catch (error) {
       console.error('Study sync skipped:', error)
     }
   }
+}
+watch(userId, () => {
+  if (isLoggedIn.value) loadAccountData()
+  else { accountLoad++; accountDataReady.value = false; clearTimeout(pushTimeout) }
+}, { flush: 'sync' })
+onMounted(async () => {
+  // Install timer listeners before network I/O, which may be slow or fail.
 
   setHitokoto()
   showHitokotoAnimation.value = true
@@ -1506,6 +1521,7 @@ onMounted(async () => {
   timeInterval = setInterval(() => { currentTime.value = new Date() }, 1000)
   hitokotoInterval = setInterval(rotateHitokoto, 5 * 60 * 1000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  await loadAccountData()
 })
 onUnmounted(() => {
   clearScheduledTick()
@@ -1513,12 +1529,20 @@ onUnmounted(() => {
   if (hitokotoInterval) clearInterval(hitokotoInterval)
   if (syncToastTimer) { clearTimeout(syncToastTimer); syncToastTimer = null }
   if (todoTipTimer) clearTimeout(todoTipTimer)
+  clearTimeout(pushTimeout)
+  accountLoad++
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 const handleVisibilityChange = () => {
-  if (document.visibilityState === 'visible' && isRunning.value) {
-    timerUpdate()
+  if (document.visibilityState === 'hidden') {
+    hiddenSince = Date.now()
+    return
   }
+  if (isRunning.value) {
+    resumingVisibility = hiddenSince !== null
+    try { timerUpdate() } finally { resumingVisibility = false }
+  }
+  hiddenSince = null
 }
 </script>
 
