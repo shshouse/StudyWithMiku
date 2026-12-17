@@ -225,7 +225,7 @@
                 <div class="setting-group setting-group-row">
                   <label>歌单ID</label>
                   <input type="text" v-model="inputPlaylistId" placeholder="歌单ID 或分享链接" class="playlist-id-input" @keyup.enter="applyPlaylist"/>
-                  <button class="action-btn apply-btn" @click="applyPlaylist">获取</button>
+                  <button class="action-btn apply-btn" :disabled="musicLoading" @click="applyPlaylist">{{ musicLoading ? '获取中…' : '获取' }}</button>
                 </div>
                 <div class="playlist-actions">
                   <button class="action-btn song-send-btn" @click="shareCurrentSong" :disabled="!isAuthenticated" title="分享当前正在播放的歌曲到聊天室">分享当前歌曲</button>
@@ -544,7 +544,7 @@ const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, l
 const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
-const { playlistId, platform, bitrate, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
+const { playlistId, platform, bitrate, loading: musicLoading, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
 const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, pushCalendar, fetchCalendar, pushAll } = useStudySync({
   onDataMerged: (data) => applyRemoteData(data),
 })
@@ -941,6 +941,10 @@ const shareCurrentSong = () => {
   const index = ap.list?.index ?? 0
   const song = songs.value[index]
   if (!song) return
+  if (song.source) {
+    triggerSyncToastText('单曲点播暂不支持聊天室分享', '当前分享卡片只支持歌单内歌曲')
+    return
+  }
   const pn = playlistId.value === DEFAULT_PLAYLIST_ID
     ? '默认歌单'
     : (recommendPlaylists.find(r => r.platform === platform.value && r.playlistId === playlistId.value)?.name || '自定义歌单')

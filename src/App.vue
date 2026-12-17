@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container" @mousemove="onMouseMove" @mouseleave="onMouseLeave">
+  <div class="app-container" @mousemove="onMouseMove" @touchstart.passive="onMouseMove" @mouseleave="onMouseLeave">
     <video
       v-for="(slot, i) in videoSlots"
       :key="i"
@@ -34,6 +34,8 @@
     
     <!-- APlayer 播放器 -->
     <div id="aplayer" class="aplayer-container"></div>
+    <SongPicker v-if="aplayerInitialized && showControls" :player="aplayer"
+      @focus-change="pickerFocused = $event; onMouseMove()" />
 
     <transition name="fade">
       <div v-if="audioErrorToast" class="audio-error-toast">{{ audioErrorToast }}</div>
@@ -51,6 +53,9 @@ import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
 import { getVideoIndex, saveVideoIndex, getMusicIndex, saveMusicIndex } from './utils/userSettings.js'
 import PomodoroTimer from './components/PomodoroTimer.vue'
+import SongPicker from './components/SongPicker.vue'
+
+const pickerFocused = ref(false)
 
 const APLAYER_SETTINGS_KEY = 'aplayer_settings'
 
@@ -97,7 +102,7 @@ const startHideTimer = () => {
     clearTimeout(inactivityTimer.value)
   }
   inactivityTimer.value = setTimeout(() => {
-    if (!isHoveringUI.value) {
+    if (!isHoveringUI.value && !pickerFocused.value) {
       showControls.value = false
       document.body.style.cursor = 'none'
     }
@@ -111,7 +116,7 @@ const onMouseMove = () => {
 }
 
 const onMouseLeave = () => {
-  if (!isHoveringUI.value) {
+  if (!isHoveringUI.value && !pickerFocused.value) {
     showControls.value = false
     document.body.style.cursor = 'none'
   }
@@ -469,10 +474,11 @@ onMounted(() => {
       }, 50)
     }
     
-    // 设置播放器样式（opacity 等 loadSongs 完成后再显示，避免空壳）
+    // Show controls as soon as APlayer mounts, independent of playlist latency.
     const playerElement = document.getElementById('aplayer')
     if (playerElement) {
       playerElement.style.transition = 'opacity 0.3s ease'
+      playerElement.style.opacity = '1'
       playerElement.style.pointerEvents = 'auto'
       playerElement.addEventListener('mouseenter', onUIMouseEnter)
       playerElement.addEventListener('mouseleave', onUIMouseLeave)
@@ -491,6 +497,7 @@ onMounted(() => {
     setupCrossfade(aplayer.value, () => syncMediaSession(true))
     syncMediaSession(true)
 
+    aplayer.value.template.title.textContent = '正在加载歌单…'
     loadSongs().then(() => {
       if (!aplayer.value) return
       if (songs.value.length > 0) {
@@ -499,9 +506,9 @@ onMounted(() => {
           aplayer.value.list.switch(savedMusicIndex)
         }
         syncMediaSession(true)
+      } else {
+        aplayer.value.template.title.textContent = '暂无歌曲'
       }
-      // 歌单加载完成（含失败/空）后再显示 APlayer，避免空壳
-      if (playerElement) playerElement.style.opacity = '1'
     })
 
     if (!savedSettings.lrcShow) {
