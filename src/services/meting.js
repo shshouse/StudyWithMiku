@@ -26,12 +26,32 @@ const defuseHtml = (value) => String(value ?? '')
   .replace(/>/g, '＞')
   .replace(/"/g, '＂')
 
-const normalizeSongs = (data, id) => data.map(song => {
+const buildSongUrl = (apiBase, server, id, bitrate) => {
+  let url = `${apiBase}?server=${encodeURIComponent(server)}&type=url&id=${encodeURIComponent(id)}`
+  if (bitrate) url += `&br=${encodeURIComponent(bitrate)}`
+  return url
+}
+
+const getSongId = (url) => {
+  const matched = /[?&]id=([^&#]+)/.exec(String(url ?? ''))
+  return matched ? matched[1] : ''
+}
+
+const normalizeSongs = (data, id, server, bitrate, apiBases, activeApi) => data.map(song => {
   const originalName = song.title || song.name
+  const songId = getSongId(song.url)
+  // 播放失败时（公共实例有时返回 HTTP 200 + 空 HTML），换另一个公共实例再试一次
+  const fallbackUrls = songId
+    ? [...new Set(apiBases
+        .filter(apiBase => apiBase !== activeApi)
+        .map(apiBase => buildSongUrl(apiBase, server, songId, bitrate)))]
+    : []
+
   return {
     name: defuseHtml(mapSongName(originalName, id)),
     artist: defuseHtml(song.author || song.artist || ''),
     url: song.url,
+    fallbackUrls,
     cover: song.pic || song.cover,
     lrc: song.lrc ? defuseHtml(song.lrc) : song.lrc
   }
@@ -75,7 +95,7 @@ export const createMetingClient = (apiBases) => {
       try {
         const data = await requestPlaylist(apiBase, server, id, bitrate)
         activeIndex = index
-        return normalizeSongs(data, id)
+        return normalizeSongs(data, id, server, bitrate, apiBases, apiBase)
       } catch (error) {
         lastError = error
         console.warn('Meting API 请求失败', apiBase, error)

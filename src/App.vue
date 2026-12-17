@@ -211,6 +211,7 @@ const { setupCrossfade, cleanup: cleanupCrossfade } = useCrossfade()
 
 const audioErrorToast = ref('')
 let audioErrorToastTimer = null
+const audioFallbackAttempts = new WeakMap()
 const showAudioErrorToast = (text) => {
   audioErrorToast.value = text
   if (audioErrorToastTimer) clearTimeout(audioErrorToastTimer)
@@ -420,6 +421,20 @@ onMounted(() => {
     aplayer.value.on('error', () => {
       const ap = aplayer.value
       if (!ap) return
+
+      // 当前音源失败时，先换另一个公共 Meting 实例重试同一首歌，再考虑跳下一首
+      const audio = ap.list?.audios?.[ap.list.index]
+      const fallbackUrls = Array.isArray(audio?.fallbackUrls) ? audio.fallbackUrls : []
+      const attempt = audio ? (audioFallbackAttempts.get(audio) || 0) : 0
+      if (audio && attempt < fallbackUrls.length) {
+        audioFallbackAttempts.set(audio, attempt + 1)
+        audio.url = fallbackUrls[attempt]
+        ap.list.switch(ap.list.index)
+        ap.play()
+        showAudioErrorToast('当前音源不可用，正在换备用音源重试…')
+        return
+      }
+
       showAudioErrorToast('当前歌曲加载失败，正在尝试下一首…')
     })
     aplayer.value.on('noticeshow', () => {
