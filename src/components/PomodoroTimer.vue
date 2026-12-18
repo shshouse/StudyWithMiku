@@ -215,7 +215,7 @@
                 <div class="setting-group setting-group-row">
                   <label>平台</label>
                   <select v-model="selectedPlatform" class="platform-select">
-                    <option v-for="p in PLATFORMS" :key="p.value" :value="p.value">{{ p.label }}</option>
+                    <option v-for="p in PLATFORMS" :key="p.value" :value="p.value">{{ p.label }}{{ isImportPlatform(p.value) ? '（自动匹配网易云曲目）' : '' }}</option>
                   </select>
                   <label>音质</label>
                   <select v-model="selectedBitrate" class="platform-select">
