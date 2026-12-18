@@ -483,6 +483,23 @@ const getNeteasePlayabilityRank = (song) => {
   return 0
 }
 
+const normalizeExactName = (str) => toHalfWidth(str).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+
+const isSameSongIdentity = (a, b) => {
+  if (!a || !b) return false
+  const nameA = normalizeExactName(a.name)
+  const nameB = normalizeExactName(b.name)
+  if (!nameA || nameA !== nameB) return false
+
+  const artistsA = Array.isArray(a.ar)
+    ? a.ar.map(x => normalizeMatchText(x?.name)).filter(Boolean).sort().join(',')
+    : ''
+  const artistsB = Array.isArray(b.ar)
+    ? b.ar.map(x => normalizeMatchText(x?.name)).filter(Boolean).sort().join(',')
+    : ''
+  return Boolean(artistsA) && artistsA === artistsB
+}
+
 export const pickBestMatch = (track, songs, threshold = 0.4) => {
   if (!Array.isArray(songs) || songs.length === 0) return null
   let best = null
@@ -494,9 +511,22 @@ export const pickBestMatch = (track, songs, threshold = 0.4) => {
     const score = scoreNeteaseCandidate(track, song)
     if (score < threshold) continue
 
-    const isBetter = !best ||
-      score > bestScore + 0.1 ||
-      (Math.abs(score - bestScore) <= 0.1 && (rank > bestRank || (rank === bestRank && score > bestScore)))
+    if (!best) {
+      best = song
+      bestScore = score
+      bestRank = rank
+      continue
+    }
+
+    const sameSong = isSameSongIdentity(song, best)
+    let isBetter = false
+    if (sameSong && Math.abs(score - bestScore) <= 0.1) {
+      // 一模一样的歌曲（歌名与歌手完全一致）：优先选择非 VIP 可播版本
+      isBetter = rank > bestRank || (rank === bestRank && score > bestScore)
+    } else {
+      // 非同一首歌：按匹配分优先，找不到一模一样的非 VIP 时保留 VIP 原曲
+      isBetter = score > bestScore
+    }
 
     if (isBetter) {
       best = song

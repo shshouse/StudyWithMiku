@@ -17,8 +17,8 @@ let loadRequestId = 0
 const PLATFORMS = [
   { value: 'netease', label: '网易云' },
   { value: 'tencent', label: 'QQ音乐' },
-  { value: 'spotify', label: 'Spotify(测试)' },
-  { value: 'bilibili', label: 'B站收藏夹(测试)' },
+  { value: 'spotify', label: 'Spotify' },
+  { value: 'bilibili', label: 'B站收藏夹' },
 ]
 
 const CUSTOM_KEY = 'custom_playlists'

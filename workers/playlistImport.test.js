@@ -144,6 +144,15 @@ test('pickBestMatch prefers playable free candidate over VIP/restricted duplicat
   )
   assert.equal(keepsRightArtist?.id, '1336856393')
 
+  const keepsVipWhenNoExactFreeDuplicate = pickBestMatch(
+    { title: 'Stop The Wedding!', artist: 'Ashe', durationMs: 210000 },
+    [
+      { id: 3416345399, name: 'Stop The Wedding!', ar: [{ name: 'Ashe' }], al: { picUrl: '' }, dt: 210000, fee: 1, privilege: { st: 0, pl: 0 } },
+      { id: 999999999, name: 'Stop The Wedding! (Piano Cover)', ar: [{ name: 'Ashe' }], al: { picUrl: '' }, dt: 210000, fee: 0, privilege: { st: 0, pl: 320000 } },
+    ]
+  )
+  assert.equal(keepsVipWhenNoExactFreeDuplicate?.id, '3416345399')
+
   const skipsGray = pickBestMatch(
     { title: 'MIKU休息了 这是P主做的曲子', artist: '', durationMs: 180000 },
     [

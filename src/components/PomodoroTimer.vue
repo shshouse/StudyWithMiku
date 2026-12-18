@@ -1009,7 +1009,7 @@ const removeCustomItem = (item) => {
 
 const shareCurrentSong = () => {
   if (isImportPlatform(platform.value)) {
-    triggerSyncToastText('测试版歌单暂不支持分享', '')
+    triggerSyncToastText('导入歌单暂不支持分享', '')
     return
   }
   const ap = getAPlayerInstance()
@@ -1055,7 +1055,7 @@ const findSongIndex = (list, songIndex, songName) => {
 const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, songIndex, name } = {}) => {
   if (!targetPlatform || !targetId || !Number.isFinite(songIndex)) return
   if (isImportPlatform(targetPlatform)) {
-    triggerSyncToastText('测试版歌单暂不支持分享', '')
+    triggerSyncToastText('导入歌单暂不支持分享', '')
     return
   }
   if (!PLATFORMS.some(p => p.value === targetPlatform)) {
