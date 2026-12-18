@@ -123,3 +123,31 @@ test('pickBestMatch rejects short-substring, wrong-artist, and huge-duration fal
   )
   assert.equal(hugeDurationMismatch, null)
 })
+
+test('pickBestMatch prefers playable free candidate over VIP/restricted duplicate and skips st=-200', () => {
+  const preferred = pickBestMatch(
+    { title: 'Lullaby', artist: "Snail's House", durationMs: 210000 },
+    [
+      { id: 485347101, name: 'Lullaby', ar: [{ name: "Snail's House" }], al: { picUrl: '' }, dt: 210000, fee: 1, privilege: { st: -1, pl: 0 } },
+      { id: 465530020, name: 'Lullaby', ar: [{ name: "Snail's House" }], al: { picUrl: '' }, dt: 200000, fee: 0, privilege: { st: 0, pl: 320000 } },
+    ]
+  )
+  assert.equal(preferred?.id, '465530020')
+
+  const keepsRightArtist = pickBestMatch(
+    { title: 'Magical Holiday', artist: "Snail's House", durationMs: 200000 },
+    [
+      { id: 1336856393, name: 'Magical Holiday', ar: [{ name: "Snail's House" }], al: { picUrl: '' }, dt: 200000, fee: 1, privilege: { st: -1, pl: 0 } },
+      { id: 1487242439, name: 'Magical Holiday', ar: [{ name: 'The Elf Cottage Elves' }], al: { picUrl: '' }, dt: 200000, fee: 8, privilege: { st: 0, pl: 320000 } },
+    ]
+  )
+  assert.equal(keepsRightArtist?.id, '1336856393')
+
+  const skipsGray = pickBestMatch(
+    { title: 'MIKU休息了 这是P主做的曲子', artist: '', durationMs: 180000 },
+    [
+      { id: 2134588181, name: 'MIKU休息了 这是P主做的曲子', ar: [{ name: '和未來一起喝茶' }], al: { picUrl: '' }, dt: 180000, fee: 0, privilege: { st: -200, pl: 0 } },
+    ]
+  )
+  assert.equal(skipsGray, null)
+})

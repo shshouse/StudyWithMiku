@@ -5,7 +5,7 @@ export const IMPORT_PLATFORMS = ['spotify', 'bilibili']
 export const isImportPlatform = (platform) => IMPORT_PLATFORMS.includes(platform)
 
 const MATCH_CACHE_PREFIX = 'import_match_'
-const MATCH_CACHE_VERSION = 2
+const MATCH_CACHE_VERSION = 3
 const SONGS_CACHE_PREFIX = 'import_songs_'
 const REQUEST_TIMEOUT_MS = 10000
 const MATCH_CONCURRENCY = 4

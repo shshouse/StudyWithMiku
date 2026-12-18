@@ -466,18 +466,44 @@ export const scoreNeteaseCandidate = ({ title, artist, durationMs } = {}, song) 
   return Math.max(0, Math.round(score * 100) / 100)
 }
 
+const getNeteasePlayabilityRank = (song) => {
+  const st = song?.privilege?.st
+  if (st === -200) return -1
+
+  const fee = song?.fee
+  const pl = song?.privilege?.pl
+  if (st === undefined && fee === undefined && pl === undefined) return 1
+
+  const hasCopyright = st === undefined || st >= 0
+  const isFree = fee === 0 || fee === 8 || (typeof pl === 'number' && pl > 0)
+  if (hasCopyright && isFree) return 3
+  if (hasCopyright) return 2
+  if (fee === 0 || fee === 8) return 1
+  return 0
+}
+
 export const pickBestMatch = (track, songs, threshold = 0.4) => {
   if (!Array.isArray(songs) || songs.length === 0) return null
   let best = null
   let bestScore = -1
+  let bestRank = -1
   for (const song of songs) {
+    const rank = getNeteasePlayabilityRank(song)
+    if (rank < 0) continue
     const score = scoreNeteaseCandidate(track, song)
-    if (score > bestScore) {
-      bestScore = score
+    if (score < threshold) continue
+
+    const isBetter = !best ||
+      score > bestScore + 0.1 ||
+      (Math.abs(score - bestScore) <= 0.1 && (rank > bestRank || (rank === bestRank && score > bestScore)))
+
+    if (isBetter) {
       best = song
+      bestScore = score
+      bestRank = rank
     }
   }
-  if (!best || bestScore < threshold) return null
+  if (!best) return null
   return {
     id: String(best.id),
     name: String(best.name || ''),
