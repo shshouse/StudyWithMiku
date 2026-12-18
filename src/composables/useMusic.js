@@ -1,9 +1,12 @@
 import { ref } from 'vue'
 import { fetchPlaylist, getStoredConfig, saveConfig, DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE, BITRATE_OPTIONS } from '../services/meting.js'
+import { loadImportedPlaylist, isImportPlatform } from '../services/playlistImport.js'
 import { localSongsData } from '../data/localSongs.js'
 
 const songs = ref([])
 const loading = ref(false)
+const importProgress = ref(null)
+const lastImportStats = ref(null)
 const metingConfig = ref(getStoredConfig())
 const playlistId = ref(localStorage.getItem('playlist_id') || DEFAULT_PLAYLIST_ID)
 const platform = ref(localStorage.getItem('music_platform') || 'netease')
@@ -14,6 +17,8 @@ let loadRequestId = 0
 const PLATFORMS = [
   { value: 'netease', label: '网易云' },
   { value: 'tencent', label: 'QQ音乐' },
+  { value: 'spotify', label: 'Spotify(测试)' },
+  { value: 'bilibili', label: 'B站收藏夹(测试)' },
 ]
 
 const CUSTOM_KEY = 'custom_playlists'
@@ -57,14 +62,36 @@ const removeCustomPlaylist = (p, id) => {
 
 export const useMusic = () => {
 
-  const loadMetingSongs = async (platform, id) => {
+  const loadMetingSongs = async (platform, id, { refresh = false } = {}) => {
     const requestId = ++loadRequestId
     loading.value = true
+    importProgress.value = null
+    if (isImportPlatform(platform)) {
+      lastImportStats.value = null
+    }
 
     try {
       let playlist
       if (platform === 'local') {
         playlist = localSongsData[id] || []
+      } else if (isImportPlatform(platform)) {
+        const result = await loadImportedPlaylist(platform, id, {
+          refresh,
+          bitrate: bitrate.value,
+          onProgress: (done, total) => {
+            if (requestId === loadRequestId) {
+              importProgress.value = { done, total }
+            }
+          },
+        })
+        if (requestId !== loadRequestId) return null
+        lastImportStats.value = {
+          matched: result.matched,
+          total: result.total,
+          name: result.name,
+          error: result.error || '',
+        }
+        playlist = result.songs || []
       } else {
         playlist = await fetchPlaylist(platform, id, bitrate.value)
 
@@ -89,6 +116,7 @@ export const useMusic = () => {
     } finally {
       if (requestId === loadRequestId) {
         loading.value = false
+        importProgress.value = null
       }
     }
     return false
@@ -132,6 +160,15 @@ export const useMusic = () => {
     return true
   }
 
+  const refreshImportedPlaylist = async (p, id) => {
+    const ok = await loadMetingSongs(p, id, { refresh: true })
+    if (ok === null) return null
+    if (!ok) return false
+    setPlatform(p)
+    setPlaylistId(id)
+    return true
+  }
+
   const resetToLocal = async () => {
     setPlatform('netease')
     resetPlaylistId()
@@ -141,6 +178,8 @@ export const useMusic = () => {
   return {
     songs,
     loading,
+    importProgress,
+    lastImportStats,
     metingConfig,
     playlistId,
     platform,
@@ -155,7 +194,9 @@ export const useMusic = () => {
     setPlatform,
     setBitrate,
     applyCustomPlaylist,
+    refreshImportedPlaylist,
     resetToLocal,
+    isImportPlatform,
     DEFAULT_PLAYLIST_ID,
     PLATFORMS,
     BITRATE_OPTIONS

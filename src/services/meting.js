@@ -21,7 +21,13 @@ const mapSongName = (originalName, id) => {
   return id === DEFAULT_PLAYLIST_ID && songNameMap[cleanName] ? songNameMap[cleanName] : originalName
 }
 
-const defuseHtml = (value) => String(value ?? '')
+const buildSongUrl = (apiBase, server, id, bitrate) => {
+  let url = `${apiBase}?server=${encodeURIComponent(server)}&type=song&id=${encodeURIComponent(id)}`
+  if (bitrate && bitrate !== '320') url += `&br=${encodeURIComponent(bitrate)}`
+  return url
+}
+
+export const defuseHtml = (value) => String(value ?? '')
   .replace(/</g, '＜')
   .replace(/>/g, '＞')
   .replace(/"/g, '＂')
@@ -85,12 +91,40 @@ export const createMetingClient = (apiBases) => {
     return []
   }
 
-  return { fetchPlaylist, getActiveApi }
+  const requestSong = async (apiBase, server, id, bitrate) => {
+    const response = await fetch(buildSongUrl(apiBase, server, id, bitrate), {
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const data = await response.json()
+    if (!Array.isArray(data) || data.length === 0) throw new Error('歌曲为空')
+    return data
+  }
+
+  const fetchSong = async (server = 'netease', id, bitrate = DEFAULT_BITRATE) => {
+    if (apiBases.length === 0 || !id) return null
+    for (let offset = 0; offset < apiBases.length; offset++) {
+      const index = (activeIndex + offset) % apiBases.length
+      const apiBase = apiBases[index]
+      try {
+        const data = await requestSong(apiBase, server, id, bitrate)
+        activeIndex = index
+        const normalized = normalizeSongs(data, '')
+        return normalized[0] || null
+      } catch (error) {
+        console.warn('Meting 单曲请求失败', apiBase, id, error)
+      }
+    }
+    return null
+  }
+
+  return { fetchPlaylist, fetchSong, getActiveApi }
 }
 
 const defaultClient = createMetingClient(readApiBases())
 
 export const fetchPlaylist = defaultClient.fetchPlaylist
+export const fetchSongById = defaultClient.fetchSong
 export const getActiveMetingApi = defaultClient.getActiveApi
 
 export const getStoredConfig = () => {

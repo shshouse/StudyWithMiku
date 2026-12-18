@@ -329,6 +329,174 @@ const fetchPlaylistName = async (platform, id) => {
   return { name: '', reason }
 }
 
+const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/
+
+export const parseSpotifyEmbed = (html) => {
+  if (typeof html !== 'string' || !html) return null
+  const match = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i)
+  if (!match) return null
+  try {
+    const json = JSON.parse(match[1])
+    const entity = json?.props?.pageProps?.state?.data?.entity
+    if (!entity || !Array.isArray(entity.trackList)) return null
+    const name = String(entity.name || entity.title || '').trim().slice(0, 100)
+    const tracks = entity.trackList
+      .filter(item => item && typeof item.title === 'string' && item.title.trim())
+      .map(item => ({
+        title: item.title.trim(),
+        artist: String(item.subtitle || '').trim(),
+        durationMs: Number(item.duration) || 0,
+      }))
+    return { name, tracks }
+  } catch {
+    return null
+  }
+}
+
+const BILI_BRACKET_NOISE = /MV|PV|翻唱|cover|中字|字幕|4K|1080|Hi-?Res|无损|高音质|官方|完整版|live|歌词|动态歌词|東方|东方|Vocaloid|BGM|纯音乐|钢琴|Piano/i
+
+export const cleanBiliTitle = (title) => {
+  const raw = String(title || '').trim()
+  if (!raw) return { query: '', artistHint: '' }
+
+  const quoted = raw.match(/[『「《]([^』」》]+)[』」》]/)
+  if (quoted && quoted[1].trim()) {
+    return {
+      query: quoted[1].trim().slice(0, 60),
+      artistHint: '',
+    }
+  }
+
+  let text = raw.replace(/\s*[|｜]\s*.+$/, '')
+  if (!text.trim()) text = raw
+  text = text.replace(/^(?:4k|1080p|60fps|hi-?res)\s*(?=[【\[])/i, '')
+  text = text.replace(/【[^】]*】/g, ' ')
+  if (!text.trim()) {
+    text = raw.replace(/[【】]/g, ' ')
+  }
+  text = text.replace(/\[[^\]]*\]/g, (block) => (BILI_BRACKET_NOISE.test(block) ? ' ' : block))
+  text = text.replace(/[（(][^）)]*(?:feat\.?|ft\.?|cover|翻唱|official|mv|pv|live|ver\.?|version|中字|字幕|无损|完整版)[^）)]*[）)]/gi, ' ')
+  text = text.replace(/(?:^|\s)(?:official\s*(?:music\s*)?video|official|mv|pv|官方版?|完整版|纯享版|高音质|无损|4k|1080p)(?=\s|$)/gi, ' ')
+  text = text.replace(/\s+/g, ' ').trim()
+
+  const sep = text.match(/^(.+?)\s*(?:-|—|–|／)\s*(.+)$/)
+  if (sep && sep[1].trim() && sep[2].trim()) {
+    return {
+      query: sep[2].trim().slice(0, 60),
+      artistHint: sep[1].trim().slice(0, 40),
+    }
+  }
+
+  const byMatch = text.match(/^(.+?)\s+by\s+(.+)$/i)
+  if (byMatch && byMatch[1].trim() && byMatch[2].trim()) {
+    return {
+      query: byMatch[1].trim().slice(0, 60),
+      artistHint: byMatch[2].trim().slice(0, 40),
+    }
+  }
+
+  return {
+    query: (text || raw).slice(0, 60),
+    artistHint: '',
+  }
+}
+
+const toHalfWidth = (str) => String(str || '').replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ')
+
+const normalizeMatchText = (str) => {
+  const half = toHalfWidth(str).toLowerCase()
+  const withoutBrackets = half.replace(/[（(][^）)]*[）)]|\[[^\]]*\]|【[^】]*】/g, ' ')
+  const base = withoutBrackets.replace(/[^\p{L}\p{N}]/gu, '')
+  if (base) return base
+  return half.replace(/[^\p{L}\p{N}]/gu, '')
+}
+
+export const scoreNeteaseCandidate = ({ title, artist, durationMs } = {}, song) => {
+  if (!song || !song.id) return 0
+  let score = 0
+
+  const trackTitle = normalizeMatchText(title)
+  const songTitle = normalizeMatchText(song.name)
+  let titleExact = false
+  let titlePartial = false
+  if (trackTitle && songTitle) {
+    if (trackTitle === songTitle) {
+      score += 0.6
+      titleExact = true
+    } else if (trackTitle.includes(songTitle) || songTitle.includes(trackTitle)) {
+      titlePartial = true
+      const shorter = Math.min(trackTitle.length, songTitle.length)
+      const longer = Math.max(trackTitle.length, songTitle.length)
+      const ratio = longer > 0 ? shorter / longer : 0
+      score += shorter >= 2 && ratio >= 0.5 ? 0.4 : 0.2
+    }
+  }
+
+  const trackArtists = String(artist || '')
+    .split(/[,，/、&＆]+|\b(?:feat\.?|ft\.?)\b/i)
+    .map(normalizeMatchText)
+    .filter(Boolean)
+  const songArtists = Array.isArray(song.ar)
+    ? song.ar.map(a => normalizeMatchText(a?.name)).filter(Boolean)
+    : []
+
+  let artistMatched = false
+  if (trackArtists.length > 0 && songArtists.length > 0) {
+    artistMatched = trackArtists.some(ta =>
+      songArtists.some(sa => ta.includes(sa) || sa.includes(ta))
+    )
+    if (artistMatched) {
+      score += 0.3
+    } else if (titlePartial && !titleExact) {
+      score -= 0.15
+    }
+  }
+
+  const targetDuration = Number(durationMs) || 0
+  const songDuration = Number(song.dt) || 0
+  if (targetDuration > 0 && songDuration > 0) {
+    const diff = Math.abs(songDuration - targetDuration)
+    if (diff <= 5000) {
+      score += 0.1
+    } else if (diff > 30000 && !artistMatched) {
+      score -= 0.25
+    }
+  }
+
+  return Math.max(0, Math.round(score * 100) / 100)
+}
+
+export const pickBestMatch = (track, songs, threshold = 0.4) => {
+  if (!Array.isArray(songs) || songs.length === 0) return null
+  let best = null
+  let bestScore = -1
+  for (const song of songs) {
+    const score = scoreNeteaseCandidate(track, song)
+    if (score > bestScore) {
+      bestScore = score
+      best = song
+    }
+  }
+  if (!best || bestScore < threshold) return null
+  return {
+    id: String(best.id),
+    name: String(best.name || ''),
+    artist: Array.isArray(best.ar) ? best.ar.map(a => a?.name).filter(Boolean).join(' / ') : '',
+    cover: String(best.al?.picUrl || ''),
+    score: bestScore,
+  }
+}
+
+const searchNeteaseSongs = async (keyword) => {
+  const url = `https://music.163.com/api/cloudsearch/pc?s=${encodeURIComponent(keyword)}&type=1&limit=5`
+  const upstream = await fetch(url, {
+    headers: { Referer: 'https://music.163.com/', 'User-Agent': BROWSER_UA },
+  })
+  if (!upstream.ok) return []
+  const data = await upstream.json()
+  return Array.isArray(data?.result?.songs) ? data.result.songs : []
+}
+
 const withCors = (response, origin, env) => {
   const headers = new Headers(response.headers)
   for (const [key, value] of Object.entries(getCorsHeaders(origin, env))) {
@@ -825,6 +993,129 @@ export default {
           'Cache-Control': name ? 'public, max-age=86400' : 'no-store',
         },
       })
+    }
+
+    if (url.pathname === '/import/spotify') {
+      if (!isOriginAllowed(origin, env)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+      const cors = getCorsHeaders(origin, env)
+      const id = String(url.searchParams.get('id') || '').trim()
+      if (!SPOTIFY_ID_PATTERN.test(id)) {
+        return jsonResponse({ error: 'bad_id' }, { headers: cors })
+      }
+      try {
+        const upstream = await fetch(`https://open.spotify.com/embed/playlist/${id}`, {
+          headers: { 'User-Agent': BROWSER_UA },
+        })
+        if (!upstream.ok) {
+          return jsonResponse({ error: `http_${upstream.status}` }, { headers: cors })
+        }
+        const html = await upstream.text()
+        const parsed = parseSpotifyEmbed(html)
+        if (!parsed) {
+          return jsonResponse({ error: 'parse_failed' }, { headers: cors })
+        }
+        return jsonResponse(parsed, {
+          headers: {
+            ...cors,
+            'Cache-Control': 'public, max-age=300',
+          },
+        })
+      } catch (err) {
+        return jsonResponse({ error: `fetch_error:${String(err)}` }, { headers: cors })
+      }
+    }
+
+    if (url.pathname === '/import/bilibili') {
+      if (!isOriginAllowed(origin, env)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+      const cors = getCorsHeaders(origin, env)
+      const id = String(url.searchParams.get('id') || '').trim()
+      if (!PLAYLIST_ID_PATTERN.test(id)) {
+        return jsonResponse({ error: 'bad_id' }, { headers: cors })
+      }
+      const pnRaw = Number.parseInt(url.searchParams.get('pn') || '1', 10)
+      const pn = Number.isFinite(pnRaw) ? Math.min(Math.max(pnRaw, 1), 50) : 1
+      try {
+        const upstream = await fetch(
+          `https://api.bilibili.com/x/v3/fav/resource/list?media_id=${id}&pn=${pn}&ps=20&platform=web`,
+          {
+            headers: {
+              Referer: 'https://www.bilibili.com/',
+              'User-Agent': BROWSER_UA,
+            },
+          }
+        )
+        if (!upstream.ok) {
+          return jsonResponse({ error: `http_${upstream.status}` }, { headers: cors })
+        }
+        const data = await upstream.json()
+        if (data?.code !== 0) {
+          return jsonResponse(
+            { error: `bili_${data?.code ?? 'err'}`, message: String(data?.message || '') },
+            { headers: cors }
+          )
+        }
+        const info = data.data?.info || {}
+        const medias = Array.isArray(data.data?.medias) ? data.data.medias : []
+        const tracks = medias
+          .filter(m => m && m.title !== '已失效视频' && (Number(m.attr) & 9) === 0)
+          .map(m => {
+            const cleaned = cleanBiliTitle(m.title)
+            return {
+              title: String(m.title || '').trim(),
+              query: cleaned.query,
+              artistHint: cleaned.artistHint,
+              durationMs: (Number(m.duration) || 0) * 1000,
+              bvid: String(m.bvid || ''),
+            }
+          })
+        return jsonResponse({
+          name: String(info.title || '').trim().slice(0, 100),
+          total: Number(info.media_count) || 0,
+          hasMore: Boolean(data.data?.has_more),
+          tracks,
+        }, {
+          headers: {
+            ...cors,
+            'Cache-Control': 'public, max-age=300',
+          },
+        })
+      } catch (err) {
+        return jsonResponse({ error: `fetch_error:${String(err)}` }, { headers: cors })
+      }
+    }
+
+    if (url.pathname === '/match/netease') {
+      if (!isOriginAllowed(origin, env)) {
+        return new Response('Forbidden', { status: 403 })
+      }
+      const cors = getCorsHeaders(origin, env)
+      const q = String(url.searchParams.get('q') || '').trim().slice(0, 100)
+      const artist = String(url.searchParams.get('artist') || '').trim().slice(0, 60)
+      const durationMs = Math.max(0, Number(url.searchParams.get('duration')) || 0)
+      if (!q) {
+        return jsonResponse({ match: null }, { headers: cors })
+      }
+      try {
+        const firstKeyword = artist ? `${q} ${artist}` : q
+        const firstSongs = await searchNeteaseSongs(firstKeyword)
+        let match = pickBestMatch({ title: q, artist, durationMs }, firstSongs)
+        if (!match && artist) {
+          const fallbackSongs = await searchNeteaseSongs(q)
+          match = pickBestMatch({ title: q, artist, durationMs }, fallbackSongs)
+        }
+        return jsonResponse({ match }, {
+          headers: {
+            ...cors,
+            'Cache-Control': match ? 'public, max-age=86400' : 'no-store',
+          },
+        })
+      } catch (err) {
+        return jsonResponse({ match: null, error: `fetch_error:${String(err)}` }, { headers: cors })
+      }
     }
 
     if (url.pathname === '/me/stats') {
