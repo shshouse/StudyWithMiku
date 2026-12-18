@@ -5,7 +5,7 @@ export const IMPORT_PLATFORMS = ['spotify', 'bilibili']
 export const isImportPlatform = (platform) => IMPORT_PLATFORMS.includes(platform)
 
 const MATCH_CACHE_PREFIX = 'import_match_'
-const MATCH_CACHE_VERSION = 3
+const MATCH_CACHE_VERSION = 4
 const SONGS_CACHE_PREFIX = 'import_songs_'
 const REQUEST_TIMEOUT_MS = 10000
 const MATCH_CONCURRENCY = 4
@@ -152,13 +152,16 @@ export const matchTracks = async (tracks, onProgress) => {
     const q = String(track.query || track.title || '').trim()
     const artist = String(track.artistHint ?? track.artist ?? '').trim()
     const duration = Number(track.durationMs) || 0
+    const bvid = String(track.bvid || '').trim()
 
     let match = null
-    if (q && PLAYLIST_NAME_API) {
+    if ((q || bvid) && PLAYLIST_NAME_API) {
       try {
-        const params = new URLSearchParams({ q })
+        const params = new URLSearchParams()
+        if (q) params.set('q', q)
         if (artist) params.set('artist', artist)
         if (duration > 0) params.set('duration', String(duration))
+        if (bvid) params.set('bvid', bvid)
         const data = await fetchJson(`${PLAYLIST_NAME_API}/match/netease?${params.toString()}`)
         match = data?.match || null
       } catch (err) {

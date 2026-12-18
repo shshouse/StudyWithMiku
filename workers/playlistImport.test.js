@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   parseSpotifyEmbed,
   cleanBiliTitle,
+  extractBiliMetaCandidates,
   scoreNeteaseCandidate,
   pickBestMatch,
 } from './online-counter.js'
@@ -150,4 +151,21 @@ test('pickBestMatch prefers playable free candidate over VIP/restricted duplicat
     ]
   )
   assert.equal(skipsGray, null)
+})
+
+test('extractBiliMetaCandidates extracts official BGM tags and desc lines while ignoring generic tags', () => {
+  const res = extractBiliMetaCandidates({
+    View: {
+      desc: '日常剪辑\nBGM：YOASOBI - 夜に駆ける\n欢迎三连',
+    },
+    Tags: [
+      { tag_name: '音乐', tag_type: 'old_channel', music_id: '' },
+      { tag_name: '原创歌曲', tag_type: 'old_channel', music_id: '' },
+      { tag_name: '发现《Lemon》', tag_type: 'bgm', music_id: 'MA123' },
+    ],
+  })
+  assert.deepEqual(res, [
+    { query: 'Lemon', artistHint: '' },
+    { query: '夜に駆ける', artistHint: 'YOASOBI' },
+  ])
 })

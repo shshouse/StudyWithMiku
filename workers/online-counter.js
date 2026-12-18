@@ -330,6 +330,7 @@ const fetchPlaylistName = async (platform, id) => {
 }
 
 const SPOTIFY_ID_PATTERN = /^[A-Za-z0-9]{22}$/
+const BVID_PATTERN = /^BV[0-9A-Za-z]{10}$/
 
 export const parseSpotifyEmbed = (html) => {
   if (typeof html !== 'string' || !html) return null
@@ -510,6 +511,73 @@ export const pickBestMatch = (track, songs, threshold = 0.4) => {
     artist: Array.isArray(best.ar) ? best.ar.map(a => a?.name).filter(Boolean).join(' / ') : '',
     cover: String(best.al?.picUrl || ''),
     score: bestScore,
+  }
+}
+
+export const extractBiliMetaCandidates = (detail) => {
+  if (!detail || typeof detail !== 'object') return []
+  const candidates = []
+  const seen = new Set()
+  const pushCandidate = (query, artistHint = '') => {
+    const q = String(query || '').trim().slice(0, 60)
+    const a = String(artistHint || '').trim().slice(0, 40)
+    if (!q || q.length < 2) return
+    const key = `${q.toLowerCase()}|${a.toLowerCase()}`
+    if (seen.has(key)) return
+    seen.add(key)
+    candidates.push({ query: q, artistHint: a })
+  }
+
+  const tags = Array.isArray(detail.Tags) ? detail.Tags : []
+  // 1. B站官方 BGM 识别标签（最高优先级、高置信度）
+  for (const tag of tags) {
+    if (!tag) continue
+    const isBgm = tag.tag_type === 'bgm' || Boolean(tag.music_id)
+    if (!isBgm) continue
+    let rawName = String(tag.tag_name || '').trim()
+    rawName = rawName.replace(/^发现\s*/, '')
+    const inBook = rawName.match(/[《『「]([^》』」]+)[》』」]/)
+    if (inBook && inBook[1].trim()) {
+      const cleaned = cleanBiliTitle(inBook[1].trim())
+      pushCandidate(cleaned.query, cleaned.artistHint)
+    } else if (rawName) {
+      const cleaned = cleanBiliTitle(rawName)
+      pushCandidate(cleaned.query, cleaned.artistHint)
+    }
+  }
+
+  // 2. 视频简介中的明确标注行（BGM/原曲/曲名/歌名/Music/Song）
+  const desc = String(detail.View?.desc || '')
+  if (desc) {
+    const lineRegex = /(?:^|[\n\r])\s*(?:bgm|背景音乐|原曲|曲名|歌名|音乐|music|song)\s*[:：]\s*([^\n\r]{2,80})/gi
+    let m
+    while ((m = lineRegex.exec(desc)) !== null && candidates.length < 3) {
+      const val = m[1].trim()
+      if (!val || /^https?:\/\//i.test(val)) continue
+      const cleaned = cleanBiliTitle(val)
+      pushCandidate(cleaned.query, cleaned.artistHint)
+    }
+  }
+
+  return candidates.slice(0, 3)
+}
+
+const fetchBiliVideoDetail = async (bvid) => {
+  if (!BVID_PATTERN.test(bvid)) return null
+  try {
+    const upstream = await fetch(`https://api.bilibili.com/x/web-interface/view/detail?bvid=${encodeURIComponent(bvid)}`, {
+      headers: {
+        Referer: 'https://www.bilibili.com/',
+        'User-Agent': BROWSER_UA,
+      },
+      signal: AbortSignal.timeout(4000),
+    })
+    if (!upstream.ok) return null
+    const data = await upstream.json()
+    if (data?.code !== 0 || !data?.data) return null
+    return data.data
+  } catch {
+    return null
   }
 }
 
@@ -1122,16 +1190,32 @@ export default {
       const q = String(url.searchParams.get('q') || '').trim().slice(0, 100)
       const artist = String(url.searchParams.get('artist') || '').trim().slice(0, 60)
       const durationMs = Math.max(0, Number(url.searchParams.get('duration')) || 0)
-      if (!q) {
+      const bvidRaw = String(url.searchParams.get('bvid') || '').trim()
+      const bvid = BVID_PATTERN.test(bvidRaw) ? bvidRaw : ''
+      if (!q && !bvid) {
         return jsonResponse({ match: null }, { headers: cors })
       }
       try {
-        const firstKeyword = artist ? `${q} ${artist}` : q
-        const firstSongs = await searchNeteaseSongs(firstKeyword)
-        let match = pickBestMatch({ title: q, artist, durationMs }, firstSongs)
-        if (!match && artist) {
-          const fallbackSongs = await searchNeteaseSongs(q)
-          match = pickBestMatch({ title: q, artist, durationMs }, fallbackSongs)
+        let match = null
+        if (q) {
+          const firstKeyword = artist ? `${q} ${artist}` : q
+          const firstSongs = await searchNeteaseSongs(firstKeyword)
+          match = pickBestMatch({ title: q, artist, durationMs }, firstSongs)
+          if (!match && artist) {
+            const fallbackSongs = await searchNeteaseSongs(q)
+            match = pickBestMatch({ title: q, artist, durationMs }, fallbackSongs)
+          }
+        }
+        // 阶段 2：标题未命中且提供了 B站 bvid 时，补查视频官方 BGM 标签与简介标注
+        if (!match && bvid) {
+          const detail = await fetchBiliVideoDetail(bvid)
+          const metaCandidates = extractBiliMetaCandidates(detail)
+          for (const cand of metaCandidates) {
+            const kw = cand.artistHint ? `${cand.query} ${cand.artistHint}` : cand.query
+            const songs = await searchNeteaseSongs(kw)
+            match = pickBestMatch({ title: cand.query, artist: cand.artistHint, durationMs: 0 }, songs)
+            if (match) break
+          }
         }
         return jsonResponse({ match }, {
           headers: {
