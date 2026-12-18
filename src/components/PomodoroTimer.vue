@@ -941,7 +941,7 @@ const shareCurrentSong = () => {
   const index = ap.list?.index ?? 0
   const song = songs.value[index]
   if (!song) return
-  if (song.source) {
+  if (song.queueAdded) {
     triggerSyncToastText('单曲点播暂不支持聊天室分享', '当前分享卡片只支持歌单内歌曲')
     return
   }

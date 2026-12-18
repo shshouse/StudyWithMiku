@@ -54,6 +54,8 @@ import { useCrossfade } from './composables/useCrossfade.js'
 import { getVideoIndex, saveVideoIndex, getMusicIndex, saveMusicIndex } from './utils/userSettings.js'
 import PomodoroTimer from './components/PomodoroTimer.vue'
 import SongPicker from './components/SongPicker.vue'
+import { installMusicPlayback } from './utils/musicPlayback.js'
+let cleanupMusicPlayback = () => {}
 
 const pickerFocused = ref(false)
 
@@ -406,7 +408,7 @@ onMounted(() => {
       fixed: true,
       autoplay: false,
       audio: [],
-      lrcType: 3,
+      lrcType: 1,
       theme: '#2980b9',
       loop: savedSettings.loop,
       order: savedSettings.order,
@@ -494,6 +496,7 @@ onMounted(() => {
     }
     aplayerInitialized.value = true
     setAPlayerInstance(aplayer.value)
+    cleanupMusicPlayback = installMusicPlayback(aplayer.value)
     setupCrossfade(aplayer.value, () => syncMediaSession(true))
     syncMediaSession(true)
 
@@ -569,6 +572,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleMediaSessionVisibilityChange)
   if (aplayer.value) {
     cleanupCrossfade(aplayer.value)
+    cleanupMusicPlayback()
     aplayer.value.destroy()
   }
 })

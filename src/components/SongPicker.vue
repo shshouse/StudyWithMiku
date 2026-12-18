@@ -23,7 +23,7 @@
       </button>
     </div>
     <div v-if="mode === 'add' && query" class="results">
-      <p v-if="!onlineSearched && !busy" class="empty">点击「搜索」查找网易云歌曲</p>
+      <p v-if="!onlineSearched && !busy" class="empty">点击「搜索」查找{{ selectedSourceLabel }}歌曲</p>
       <p v-else-if="busy || error || !onlineResults.length" class="empty" role="status">{{ busy ? '正在搜索…' : error || '没有找到匹配歌曲' }}</p>
       <div v-for="song in onlineResults" :key="song.sourceId" class="result add-result">
         <div class="song-copy"><strong>{{ song.name }}</strong><span>{{ song.artist }}</span></div>
@@ -39,7 +39,7 @@
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Check, ChevronLeft, ListPlus, Play, Plus, Search, SkipForward, X } from 'lucide-vue-next'
 import { useMusic } from '../composables/useMusic.js'
-import { searchSongs, endpoint, SEARCH_SOURCES } from '../services/meting.js'
+import { searchSongs, SEARCH_SOURCES } from '../services/meting.js'
 
 const props = defineProps({ player: { type: Object, required: true } })
 const emit = defineEmits(['focus-change'])
@@ -125,7 +125,7 @@ watch(searchSource, () => {
 }, { flush: 'sync' })
 
 async function searchOnline() {
-  if (!endpoint || !query.value || busy.value) return
+  if (!query.value || busy.value) return
   request?.abort()
   const controller = request = new AbortController()
   busy.value = true

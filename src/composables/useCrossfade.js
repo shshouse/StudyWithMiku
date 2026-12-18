@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { attachAudioFallback, getResolvedAudioUrl } from '../utils/musicPlayback.js'
 
 const STORAGE_KEY = 'crossfade_enabled'
 const END_FADE_SEC = 6
@@ -113,9 +114,10 @@ const animate = (durationMs, onFrame, onDone) => {
   later(finish, total + 400)
 }
 
-const createAudio = (url) => {
-  const el = new Audio(url)
+const createAudio = (song) => {
+  const el = new Audio()
   el.preload = 'auto'
+  el._disposeMusicFallback = attachAudioFallback(el, song)
   return el
 }
 
@@ -128,6 +130,7 @@ const takePreloaded = (url, index) => {
 
 const dropPreload = () => {
   if (!preload.el) return
+  preload.el._disposeMusicFallback?.()
   try { preload.el.pause() } catch (e) { }
   try { preload.el.src = '' } catch (e) { }
   preload = { el: null, index: -1, url: '' }
@@ -137,6 +140,7 @@ const releaseShadow = () => {
   const el = fade.shadow
   fade.shadow = null
   if (!el) return
+  el._disposeMusicFallback?.()
   try { el.pause() } catch (e) { }
   try { el.src = '' } catch (e) { }
 }
@@ -230,10 +234,13 @@ const handoff = (ap) => {
   fade.deadline = nowMs() + READY_TIMEOUT_MS + HANDOFF_TIMEOUT_MS
   setVolume(ap, 0, HANDOFF_TIMEOUT_MS + 1000)
   pauseGuardUntil = nowMs() + 800
+  const nextSong = ap.list.audios[fade.nextIndex]
+  if (nextSong?.audioSources?.length) nextSong._mikuStartAudioUrl = getResolvedAudioUrl(shadow)
   internalSwitch = true
   try {
     ap.list.switch(fade.nextIndex)
   } finally {
+    if (nextSong) delete nextSong._mikuStartAudioUrl
     internalSwitch = false
   }
 
@@ -265,7 +272,7 @@ const beginEndFade = (ap, nextIndex, durationMs) => {
     return
   }
 
-  const shadow = takePreloaded(audio.url, nextIndex) || createAudio(audio.url)
+  const shadow = takePreloaded(audio.url, nextIndex) || createAudio(audio)
   fade.phase = 'fade'
   fade.shadow = shadow
   fade.nextIndex = nextIndex
@@ -365,7 +372,7 @@ const onTimeupdate = () => {
 
   const longEnough = audio.duration > END_FADE_SEC + 2
   if (longEnough && !preload.el && remaining <= PRELOAD_LEAD_SEC && remaining > END_FADE_SEC + 1) {
-    preload = { el: createAudio(next.url), index, url: next.url }
+    preload = { el: createAudio(next), index, url: next.url }
   }
   if (longEnough && !audio.paused && remaining <= END_FADE_SEC && remaining > 0.5) {
     beginEndFade(ap, index, Math.max(200, Math.min(END_FADE_SEC, remaining) * 1000))

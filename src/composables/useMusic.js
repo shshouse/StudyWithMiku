@@ -153,6 +153,10 @@ export const useMusic = () => {
       lrc: song.lrc || '',
       source: String(song.source || ''),
       sourceId: String(song.sourceId || ''),
+      audioSources: song.audioSources ? [...song.audioSources] : undefined,
+      coverSources: song.coverSources ? [...song.coverSources] : undefined,
+      duration: song.duration || 0,
+      queueAdded: true,
     }
 
     const oldLength = player.list.audios.length
