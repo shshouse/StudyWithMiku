@@ -1,6 +1,7 @@
 import { ref } from 'vue'
 import { fetchPlaylist, getStoredConfig, saveConfig, DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE, BITRATE_OPTIONS } from '../services/meting.js'
 import { localSongsData } from '../data/localSongs.js'
+import { getAPlayerInstance } from '../utils/eventBus.js'
 
 const songs = ref([])
 const loading = ref(false)
@@ -95,7 +96,10 @@ export const useMusic = () => {
   }
 
   const loadSongs = async () => {
-    await loadMetingSongs(metingConfig.value.platform, playlistId.value)
+    const ok = await loadMetingSongs(metingConfig.value.platform, playlistId.value)
+    if (import.meta.env.DEV && ok === false && !songs.value.length) {
+      songs.value = localSongsData.special_music.map(song => ({ ...song, source: 'local' }))
+    }
   }
 
   const updateMetingPlaylist = async (platform, id) => {
@@ -138,6 +142,67 @@ export const useMusic = () => {
     await loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
   }
 
+  const addSongToQueue = (song, placement = 'end') => {
+    const player = getAPlayerInstance()
+    if (!song?.url || !player?.list?.add) return false
+    const queuedSong = {
+      name: String(song.name || '').slice(0, 200),
+      artist: String(song.artist || '').slice(0, 200),
+      url: String(song.url),
+      cover: String(song.cover || ''),
+      lrc: song.lrc || '',
+      source: String(song.source || ''),
+      sourceId: String(song.sourceId || ''),
+      audioSources: song.audioSources ? [...song.audioSources] : undefined,
+      coverSources: song.coverSources ? [...song.coverSources] : undefined,
+      duration: song.duration || 0,
+      queueAdded: true,
+    }
+
+    const oldLength = player.list.audios.length
+    const currentIndex = player.list.index
+    player.list.add(queuedSong)
+
+    if (placement === 'next' && oldLength > 0 && currentIndex >= 0) {
+      const targetIndex = Math.min(currentIndex + 1, oldLength)
+      const audios = player.list.audios
+
+      if (player.options.order === 'list') {
+        const added = audios.pop()
+        audios.splice(targetIndex, 0, added)
+
+        const parsedLyrics = player.lrc?.parsed
+        if (Array.isArray(parsedLyrics)) {
+          parsedLyrics.splice(Math.min(targetIndex, parsedLyrics.length), 0, undefined)
+        }
+
+        const listOl = player.template?.listOl
+        if (listOl?.children?.length === audios.length) {
+          const addedRow = listOl.children[oldLength]
+          listOl.insertBefore(addedRow, listOl.children[targetIndex] || null)
+          Array.from(listOl.children).forEach((row, index) => {
+            const number = row.querySelector('.aplayer-list-index')
+            if (number) number.textContent = String(index + 1)
+          })
+          player.template.listCurs = player.container.querySelectorAll('.aplayer-list-cur')
+        }
+      } else if (Array.isArray(player.randomOrder)) {
+        // Keep audio indexes stable in shuffle mode; only move this index next.
+        const order = player.randomOrder
+        const addedPosition = order.indexOf(oldLength)
+        if (addedPosition >= 0) order.splice(addedPosition, 1)
+        const currentPosition = order.indexOf(currentIndex)
+        order.splice(currentPosition + 1, 0, oldLength)
+      }
+
+      // Cancel any preloaded old-next track so crossfade follows the new queue.
+      player.events.trigger('listswitch', { index: currentIndex })
+    }
+
+    songs.value = [...player.list.audios]
+    return true
+  }
+
   return {
     songs,
     loading,
@@ -156,6 +221,7 @@ export const useMusic = () => {
     setBitrate,
     applyCustomPlaylist,
     resetToLocal,
+    addSongToQueue,
     DEFAULT_PLAYLIST_ID,
     PLATFORMS,
     BITRATE_OPTIONS

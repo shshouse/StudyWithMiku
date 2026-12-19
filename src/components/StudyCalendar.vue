@@ -137,6 +137,7 @@ import { useStudyAuth } from '../composables/useStudyAuth.js'
 import { SITE_SNAPSHOT } from '../data/siteSnapshot.js'
 import { getStickerId, getStickerUrl } from '../data/stickers.js'
 import { buildYearlyReport, defaultRange, toDateKey, renderReportImage, downloadCanvas } from '../services/reportImage.js'
+import { fetchWithTimeout } from '../utils/fetchTimeout.js'
 
 const props = defineProps({
   stats: { type: Object, default: () => ({}) },
@@ -159,10 +160,9 @@ const fetchChatStats = async (authToken) => {
   if (!WORKER_API || !authToken) return null
 
   try {
-    const response = await fetch(`${WORKER_API}/me/stats`, {
+    const response = await fetchWithTimeout(`${WORKER_API}/me/stats`, {
       headers: { Authorization: `Bearer ${authToken}` },
-      signal: AbortSignal.timeout(8000),
-    })
+    }, 8000)
     if (!response.ok) return null
     const data = await response.json()
     if (!data || typeof data.messages !== 'number') return null
