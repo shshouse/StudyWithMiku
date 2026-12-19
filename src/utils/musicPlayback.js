@@ -1,3 +1,4 @@
+import { resolveAudioUrl } from '../services/musicProviders.js'
 import { fetchLyrics, getAudioDuration } from '../services/meting.js'
 
 const fallbackState = new WeakMap()
@@ -6,38 +7,74 @@ export function getResolvedAudioUrl(audio) {
   return fallbackState.get(audio)?.assigned || audio.currentSrc || audio.src || ''
 }
 
-export function attachAudioFallback(audio, song, { shouldPlay, timeoutMs = 12000, startUrl } = {}) {
+export function getResolvedSourceUrl(audio) {
+  return fallbackState.get(audio)?.sourceUrl || ''
+}
+
+export function attachAudioFallback(audio, song, { shouldPlay, timeoutMs = 12000, startUrl, startSourceUrl, resolveAudio = resolveAudioUrl } = {}) {
   const urls = [...new Set((song.audioSources?.length ? song.audioSources : [song.url]).filter(Boolean))]
-  let index = Math.max(0, urls.indexOf(startUrl))
+  let index = Math.max(0, urls.indexOf(startSourceUrl || startUrl))
+  let directStart = startUrl && !urls.includes(startUrl) ? startUrl : ''
   let disposed = false
   let timer
+  let attempt = 0
   let wanted = shouldPlay ? shouldPlay() : !audio.paused
   let assigned = ''
   const controller = new AbortController()
-  const state = { assigned: '' }
+  const state = { assigned: '', sourceUrl: '' }
   fallbackState.set(audio, state)
   let expected = song.duration || 0
-  const ours = () => !disposed && audio.src === assigned
+  const current = () => !disposed && audio.src === assigned && !!assigned
   const play = () => { wanted = true }
   const pause = () => { if (!audio.error) wanted = false }
   const resume = () => {
     if (shouldPlay ? shouldPlay() : wanted) audio.play()?.catch?.(() => {})
   }
-  const load = () => {
+  const fail = () => {
     clearTimeout(timer)
-    audio.src = urls[index]
+    dispose()
+    audio.dispatchEvent(new Event('error'))
+  }
+  const onTimeout = () => {
+    if (disposed) return
+    if (audio.readyState < 1 && !advance()) fail()
+  }
+  const useSource = (resolved, sourceUrl) => {
+    if (disposed) return
+    if (!resolved) {
+      if (!advance()) fail()
+      return
+    }
+    audio.src = resolved
     assigned = audio.src
     state.assigned = assigned
-    timer = setTimeout(() => {
-      if (ours() && audio.readyState < 1 && !advance()) {
-        dispose()
-        audio.dispatchEvent(new Event('error'))
-      }
-    }, timeoutMs)
+    state.sourceUrl = sourceUrl
+    clearTimeout(timer)
+    timer = setTimeout(onTimeout, timeoutMs)
     resume()
   }
+  const load = () => {
+    clearTimeout(timer)
+    const sourceUrl = urls[index]
+    if (!sourceUrl) { fail(); return }
+    const thisAttempt = ++attempt
+    assigned = ''
+    state.assigned = ''
+    state.sourceUrl = sourceUrl
+    const resolved = directStart || resolveAudio(sourceUrl, { signal: controller.signal })
+    directStart = ''
+    if (typeof resolved === 'string') { useSource(resolved, sourceUrl); return }
+    timer = setTimeout(onTimeout, timeoutMs)
+    resolved.then(value => {
+      if (disposed || thisAttempt !== attempt) return
+      useSource(value, sourceUrl)
+    }).catch(() => {
+      if (disposed || thisAttempt !== attempt) return
+      if (!advance()) fail()
+    })
+  }
   const advance = () => {
-    if (!ours()) return false
+    if (disposed) return false
     wanted = shouldPlay ? shouldPlay() : wanted
     if (index + 1 >= urls.length) { clearTimeout(timer); return false }
     index++
@@ -45,7 +82,7 @@ export function attachAudioFallback(audio, song, { shouldPlay, timeoutMs = 12000
     return true
   }
   const metadata = () => {
-    if (!ours()) return
+    if (!current()) return
     clearTimeout(timer)
     // A successful HTTP response may still be a paid-track preview.
     if (expected && audio.duration > 0 && audio.duration < expected - 8 && audio.duration < expected * .85) {
@@ -58,6 +95,7 @@ export function attachAudioFallback(audio, song, { shouldPlay, timeoutMs = 12000
     }
   }
   const error = event => {
+    if (!assigned || audio.src !== assigned) return
     if (advance()) event.stopImmediatePropagation()
   }
   const dispose = () => {
@@ -100,8 +138,10 @@ export function installMusicPlayback(player) {
     originalSetAudio.call(this, song)
     if (song.audioSources?.length) {
       const startUrl = song._mikuStartAudioUrl
+      const startSourceUrl = song._mikuStartAudioSourceUrl
       delete song._mikuStartAudioUrl
-      disposeAudio = attachAudioFallback(this.audio, song, { shouldPlay: () => !this.paused, startUrl })
+      delete song._mikuStartAudioSourceUrl
+      disposeAudio = attachAudioFallback(this.audio, song, { shouldPlay: () => !this.paused, startUrl, startSourceUrl })
     }
     const token = ++generation
     const urls = song.coverSources || []

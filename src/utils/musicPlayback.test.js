@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { attachAudioFallback, getResolvedAudioUrl, installMusicPlayback } from './musicPlayback.js'
+import { attachAudioFallback, getResolvedAudioUrl, getResolvedSourceUrl, installMusicPlayback } from './musicPlayback.js'
 
 class Media extends EventTarget {
   src = ''
@@ -95,4 +95,50 @@ test('install preserves legacy local media and restores hooks on cleanup', () =>
   assert.equal(media.src, '/local.mp3')
   cleanup()
   assert.equal(player.setAudio, setAudio)
+})
+
+test('JSON audio sources resolve before audio.src is assigned', async () => {
+  const media = new Media()
+  const source = 'https://api.hk0.cc/api/wyysvip?type=url&ids=1'
+  const jsonSong = { url: source, audioSources: [source], duration: 288 }
+  const dispose = attachAudioFallback(media, jsonSong, { resolveAudio: () => Promise.resolve('https://cdn/full.mp3') })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(media.src, 'https://cdn/full.mp3')
+  assert.equal(getResolvedAudioUrl(media), 'https://cdn/full.mp3')
+  assert.equal(getResolvedSourceUrl(media), source)
+  dispose()
+})
+
+test('empty JSON resolution advances to the next provider', async () => {
+  const media = new Media()
+  const jsonSong = { url: 'https://api.hk0.cc/api/wyysvip?type=url&ids=1', audioSources: ['https://api.hk0.cc/api/wyysvip?type=url&ids=1', 'https://b/song'], duration: 288 }
+  let calls = 0
+  const dispose = attachAudioFallback(media, jsonSong, {
+    resolveAudio: () => Promise.resolve(++calls === 1 ? '' : 'https://cdn/full.mp3'),
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(media.src, 'https://cdn/full.mp3')
+  dispose()
+})
+
+test('crossfade keeps the provider index when handing off a resolved URL', async () => {
+  const shadow = new Media()
+  const jsonSong = { url: 'https://a/song', audioSources: ['https://a/song', 'https://api.hk0.cc/api/wyysvip?type=url&ids=1', 'https://c/song'], duration: 288 }
+  const disposeShadow = attachAudioFallback(shadow, jsonSong, {
+    startSourceUrl: jsonSong.audioSources[1],
+    resolveAudio: () => Promise.resolve('https://cdn/full.mp3'),
+  })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const resolved = getResolvedAudioUrl(shadow)
+  const source = getResolvedSourceUrl(shadow)
+  assert.equal(resolved, 'https://cdn/full.mp3')
+  assert.equal(source, jsonSong.audioSources[1])
+  disposeShadow()
+
+  const main = new Media()
+  const disposeMain = attachAudioFallback(main, jsonSong, { startUrl: resolved, startSourceUrl: source })
+  assert.equal(main.src, 'https://cdn/full.mp3')
+  main.dispatchEvent(new Event('error'))
+  assert.equal(main.src, 'https://c/song')
+  disposeMain()
 })

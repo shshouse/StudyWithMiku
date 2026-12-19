@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { attachAudioFallback, getResolvedAudioUrl } from '../utils/musicPlayback.js'
+import { attachAudioFallback, getResolvedAudioUrl, getResolvedSourceUrl } from '../utils/musicPlayback.js'
 
 const STORAGE_KEY = 'crossfade_enabled'
 const END_FADE_SEC = 6
@@ -235,12 +235,18 @@ const handoff = (ap) => {
   setVolume(ap, 0, HANDOFF_TIMEOUT_MS + 1000)
   pauseGuardUntil = nowMs() + 800
   const nextSong = ap.list.audios[fade.nextIndex]
-  if (nextSong?.audioSources?.length) nextSong._mikuStartAudioUrl = getResolvedAudioUrl(shadow)
+  if (nextSong?.audioSources?.length) {
+    nextSong._mikuStartAudioUrl = getResolvedAudioUrl(shadow)
+    nextSong._mikuStartAudioSourceUrl = getResolvedSourceUrl(shadow)
+  }
   internalSwitch = true
   try {
     ap.list.switch(fade.nextIndex)
   } finally {
-    if (nextSong) delete nextSong._mikuStartAudioUrl
+    if (nextSong) {
+      delete nextSong._mikuStartAudioUrl
+      delete nextSong._mikuStartAudioSourceUrl
+    }
     internalSwitch = false
   }
 

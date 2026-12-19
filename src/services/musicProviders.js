@@ -1,10 +1,16 @@
 // Ordered per capability, based on live probes. Never inherit the audio/lyric
 // endpoint from a search or playlist response. Keep platform IDs scoped.
 export const MUSIC_PROVIDERS = Object.freeze({
-  search: Object.freeze({ netease: ['yezau'], tencent: ['qijieya'], kugou: [] }),
-  playlist: Object.freeze({ netease: ['qijieya', 'yezau', 'moeyao', 'injahow'], tencent: ['qijieya', 'moeyao', 'injahow'] }),
-  audio: Object.freeze({ netease: ['qijieya', 'moeyao', 'injahow'], tencent: ['qijieya', 'moeyao', 'injahow'] }),
-  lyric: Object.freeze({ netease: ['yezau', 'qijieya', 'injahow'], tencent: ['qijieya', 'injahow'] }),
+  search: Object.freeze({ netease: ['yezau', 'hk0', 'motues'], tencent: ['qijieya', 'hk0'], kugou: [] }),
+  playlist: Object.freeze({ netease: ['qijieya', 'yezau', 'moeyao', 'injahow', 'motues'], tencent: ['qijieya', 'moeyao', 'injahow'] }),
+  // Audio order is deliberate: full-length sources first, preview-prone Meting
+  // mirrors last. hk0/motues/byfuns return JSON/text and are resolved lazily by
+  // resolveAudioUrl before audio.src is assigned.
+  audio: Object.freeze({
+    netease: ['qijieya', 'hk0', 'motues', 'byfuns', 'moeyao', 'injahow'],
+    tencent: ['qijieya', 'hk0', 'motues', 'moeyao', 'injahow'],
+  }),
+  lyric: Object.freeze({ netease: ['paugram', 'yezau', 'qijieya', 'hk0', 'motues', 'injahow'], tencent: ['qijieya', 'hk0', 'motues', 'injahow'] }),
   cover: Object.freeze({ netease: ['direct', 'qijieya', 'injahow'], tencent: ['direct', 'qijieya', 'injahow'] }),
   detail: Object.freeze({ netease: ['yezau'] }),
 })
@@ -15,8 +21,22 @@ export const METING_BASES = Object.freeze({
   injahow: 'https://api.injahow.cn/meting/',
 })
 export const YEZAU_BASE = 'https://music.api.yezau.com'
+export const HK0_BASE = 'https://api.hk0.cc'
+export const MOTUES_BASE = 'https://open.motues.top/music'
+export const BYFUNS_BASE = 'https://api.byfuns.top/1/'
+
+const highQuality = bitrate => String(bitrate) === '2000'
+const hk0Level = bitrate => highQuality(bitrate) ? 'lossless' : 'exhigh'
+const motuesBr = bitrate => highQuality(bitrate) ? '2000' : '320'
+const byfunsLevel = bitrate => highQuality(bitrate) ? 'hires' : 'exhigh'
 
 export function providerUrl(provider, capability, source, id, bitrate = '320') {
+  if (provider === 'paugram') {
+    if (capability !== 'lyric' || source !== 'netease') throw new Error('Unsupported provider capability')
+    const url = new URL('https://api.paugram.com/netease/')
+    url.searchParams.set('id', id)
+    return url.href
+  }
   if (provider === 'yezau') {
     const routes = { search: ['search', 'keywords'], playlist: ['playlist/detail', 'id'], lyric: ['lyric', 'id'], detail: ['song/detail', 'ids'] }
     const [route, key] = routes[capability] || []
@@ -24,6 +44,41 @@ export function providerUrl(provider, capability, source, id, bitrate = '320') {
     const url = new URL(`${YEZAU_BASE}/${route}`)
     url.searchParams.set(key, id)
     if (capability === 'search') url.searchParams.set('limit', '20')
+    return url.href
+  }
+  if (provider === 'hk0') {
+    const base = source === 'netease' ? `${HK0_BASE}/api/wyysvip` : source === 'tencent' ? `${HK0_BASE}/api/music` : ''
+    if (!base) throw new Error('Unsupported provider capability')
+    const url = new URL(base)
+    if (capability === 'search') {
+      url.search = source === 'netease'
+        ? new URLSearchParams({ type: 'search', s: String(id), limit: '20' })
+        : new URLSearchParams({ type: 'search', platform: 'qq', keyword: String(id), limit: '20' })
+    } else if (capability === 'audio') {
+      url.search = source === 'netease'
+        ? new URLSearchParams({ type: 'url', ids: String(id), level: hk0Level(bitrate) })
+        : new URLSearchParams({ type: 'url', platform: 'qq', id: String(id), quality: hk0Level(bitrate) })
+    } else if (capability === 'lyric') {
+      url.search = source === 'netease'
+        ? new URLSearchParams({ type: 'lyric', ids: String(id) })
+        : new URLSearchParams({ type: 'lyric', platform: 'qq', id: String(id) })
+    } else {
+      throw new Error('Unsupported provider capability')
+    }
+    return url.href
+  }
+  if (provider === 'motues') {
+    const type = { search: 'search', playlist: 'playlist', audio: 'url', lyric: 'lyric' }[capability]
+    if (!type || (source !== 'netease' && source !== 'tencent')) throw new Error('Unsupported provider capability')
+    const url = new URL(MOTUES_BASE)
+    url.search = new URLSearchParams({ server: source, type, id: String(id) })
+    if (capability === 'audio') url.searchParams.set('br', motuesBr(bitrate))
+    return url.href
+  }
+  if (provider === 'byfuns') {
+    if (capability !== 'audio' || source !== 'netease') throw new Error('Unsupported provider capability')
+    const url = new URL(BYFUNS_BASE)
+    url.search = new URLSearchParams({ id: String(id), level: byfunsLevel(bitrate) })
     return url.href
   }
   const base = METING_BASES[provider]
@@ -59,6 +114,47 @@ const httpUrl = value => {
     const url = new URL(value)
     return /^https?:$/.test(url.protocol) ? url.href.replace(/^http:/, 'https:') : ''
   } catch { return '' }
+}
+
+const AUDIO_RESOLVER_HOSTS = new Set(['api.hk0.cc', 'open.motues.top', 'api.byfuns.top'])
+
+// Legacy providers redirect straight to audio (or already are audio URLs), so
+// they stay synchronous. Only the JSON/text APIs need one extra round trip.
+export function resolveAudioUrl(url, { fetchImpl = (...args) => fetch(...args), signal, timeoutMs = 6500 } = {}) {
+  let parsed
+  try { parsed = new URL(url) } catch { return url }
+  if (!AUDIO_RESOLVER_HOSTS.has(parsed.hostname)) return url
+  return (async () => {
+    const controller = new AbortController()
+    const abort = () => controller.abort(signal.reason)
+    if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError')
+    signal?.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs)
+    try {
+      const response = await fetchImpl(url, { signal: controller.signal })
+      if (!response.ok) throw new Error(`Music audio HTTP ${response.status}`)
+      const body = await response.text()
+      let target = ''
+      if (parsed.hostname === 'api.byfuns.top') {
+        target = body.trim()
+      } else {
+        const data = JSON.parse(body)
+        if (parsed.hostname === 'api.hk0.cc') {
+          const payload = data?.data || {}
+          if (payload.isPreview) return ''
+          target = payload.url || payload.playUrl || ''
+        } else {
+          target = data?.url || ''
+        }
+      }
+      if (!/^https?:\/\//i.test(target)) return ''
+      // The site is HTTPS; the returned music CDNs were verified over TLS too.
+      return target.replace(/^http:\/\//i, 'https://')
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    }
+  })()
 }
 
 export function normalizeSong(song, source, bitrate = '320') {
@@ -138,7 +234,7 @@ export function createMusicClient({ fetchImpl = (...args) => fetch(...args), tim
     return chain('search', source, keyword.trim(), (body, provider) => {
       const data = JSON.parse(body)
       if (data.code !== undefined && ![0, 200].includes(data.code)) return null
-      const rows = provider === 'yezau' ? data.result?.songs : data
+      const rows = provider === 'yezau' ? data.result?.songs : provider === 'hk0' ? data.data?.list : data
       if (!Array.isArray(rows)) return null
       // An empty valid search is not a transport failure.
       return rows.slice(0, 20).map(song => normalizeSong(song, source, bitrate)).filter(Boolean)
@@ -157,11 +253,21 @@ export function createMusicClient({ fetchImpl = (...args) => fetch(...args), tim
     const key = `${source}:${id}`
     if (lyricCache.has(key)) return lyricCache.get(key)
     const text = await chain('lyric', source, id, (body, provider) => {
-      const data = provider === 'yezau' ? JSON.parse(body) : null
-      const main = cleanLyrics(data ? data.lrc?.lyric : body)
+      const parsed = ['yezau', 'paugram', 'hk0', 'motues'].includes(provider) ? JSON.parse(body) : null
+      const main = provider === 'paugram' ? parsed?.lyric
+        : provider === 'yezau' ? parsed?.lrc?.lyric
+        : provider === 'hk0' ? parsed?.data?.lyric || parsed?.data?.lrc
+        : provider === 'motues' ? parsed?.lyric
+        : body
+      const translated = provider === 'paugram' ? parsed?.sub_lyric
+        : provider === 'yezau' ? parsed?.tlyric?.lyric
+        : provider === 'hk0' ? parsed?.data?.tlyric?.lyric || parsed?.data?.trans
+        : provider === 'motues' ? parsed?.tlyric
+        : ''
+      const cleaned = cleanLyrics(main)
       // Metadata-only/HTML/empty responses must fall through to the next API.
-      if (!/\[\d{1,3}:\d{2}/.test(main)) return null
-      return [main, cleanLyrics(data?.tlyric?.lyric)].filter(Boolean).join('\n')
+      if (!/\[\d{1,3}:\d{2}/.test(cleaned)) return null
+      return [cleaned, cleanLyrics(translated)].filter(Boolean).join('\n')
     }, signal)
     lyricCache.set(key, text)
     return text
