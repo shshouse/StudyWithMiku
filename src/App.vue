@@ -5,8 +5,8 @@
       :key="i"
       :ref="el => (videoEls[i] = el)"
       :class="['video-background', { show: i === shownSlot, 'video-background-focus-left-mobile': i === shownSlot && currentVideoName === '1.mp4' }]"
-      :src="slot.src"
-      autoplay
+      :src="slot.src || undefined"
+      :autoplay="i === activeSlot"
       muted
       loop
       playsinline
@@ -47,7 +47,6 @@
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useFullscreen } from '@vueuse/core'
 import 'aplayer/dist/APlayer.min.css'
-import { preloadVideos } from './utils/cache.js'
 import { setAPlayerInstance, setHoveringUI, isHoveringUI } from './utils/eventBus.js'
 import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
@@ -187,12 +186,9 @@ const applyVideoSwitch = () => {
     videoEls[nextIdx]?.play().catch(() => {})
     setTimeout(() => {
       videoSwitching = false
-      const idle = videoSlots.value[activeSlot.value === 0 ? 1 : 0]
-      const nextUrl = videos[(currentVideoIndex.value + 1) % videos.length]
-      if (idle.src !== nextUrl) {
-        idle.src = nextUrl
-        idle.ready = false
-      }
+      videoSlots.value[prevIdx] = { src: '', ready: false }
+      prevEl?.removeAttribute('src')
+      prevEl?.load()
     }, VIDEO_FADE_MS)
   }, VIDEO_FADE_MS)
 }
@@ -378,14 +374,6 @@ watch(showControls, (newValue) => {
 })
 
 onMounted(() => {
-  const preloadAllVideos = async () => {
-    try {
-      await preloadVideos(videos.filter(u => u !== videoSlots.value[0].src))
-      console.log('所有视频预加载完成')
-    } catch (error) {
-      console.error('视频预加载失败:', error)
-    }
-  }
   let APlayerCtor = null
   const loadAPlayer = async () => {
     try {
@@ -564,7 +552,6 @@ onMounted(() => {
     }
   }
   document.addEventListener('visibilitychange', handleMediaSessionVisibilityChange)
-  preloadAllVideos()
   loadAPlayer()
 })
 
