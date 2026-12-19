@@ -413,13 +413,38 @@ onMounted(() => {
       width: '300px'
     })
 
+    let consecutiveAudioErrors = 0
+    let suppressListSwitch = false
+    const resetAudioErrorCount = () => { consecutiveAudioErrors = 0 }
+
     aplayer.value.on('listswitch', (e) => {
+      if (suppressListSwitch) return
       saveMusicIndex(e.index)
       syncMediaSession(true)
     })
+    aplayer.value.on('listclear', resetAudioErrorCount)
+    aplayer.value.on('listadd', resetAudioErrorCount)
+    aplayer.value.on('canplay', resetAudioErrorCount)
+    aplayer.value.on('playing', resetAudioErrorCount)
     aplayer.value.on('error', () => {
       const ap = aplayer.value
       if (!ap) return
+      consecutiveAudioErrors += 1
+      const total = ap.list?.audios?.length || 0
+      const maxRetries = Math.min(5, Math.max(1, total))
+      if (consecutiveAudioErrors >= maxRetries) {
+        ap.pause()
+        if (ap.events && typeof ap.events.trigger === 'function') {
+          suppressListSwitch = true
+          try {
+            ap.events.trigger('listswitch', { index: ap.list?.index ?? 0 })
+          } finally {
+            suppressListSwitch = false
+          }
+        }
+        showAudioErrorToast('多首歌曲连续加载失败，已暂停播放（可能是音源暂不可用或无版权）')
+        return
+      }
       showAudioErrorToast('当前歌曲加载失败，正在尝试下一首…')
     })
     aplayer.value.on('noticeshow', () => {
