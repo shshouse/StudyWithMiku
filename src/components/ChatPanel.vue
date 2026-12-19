@@ -164,6 +164,11 @@
       </transition>
     </div>
     <div v-if="chatError" class="chat-error">{{ chatError }}</div>
+    <div v-for="draft in failedDrafts" :key="draft.clientId" class="chat-error chat-failed-draft">
+      <span>{{ draft.error || '发送失败' }}：{{ getReplySummary(draft.content) }}</span>
+      <button type="button" class="action-btn" :disabled="!isConnected || !isAuthenticated" @click="retryFailedDraft(draft)">重试</button>
+      <button type="button" class="action-btn" @click="dismissFailed?.(draft.clientId)">丢弃</button>
+    </div>
     <div v-if="replyingTo" class="chat-replying-bar">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="9 14 4 9 9 4"></polyline>
@@ -550,7 +555,8 @@ const recomputeUnreadFromLastSeen = () => {
     return
   }
   const idx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
-  unreadCount.value = idx === -1 ? 0 : Math.max(0, msgs.length - 1 - idx)
+  // A stored anchor can fall outside the bounded history window.
+  unreadCount.value = idx === -1 ? msgs.length : Math.max(0, msgs.length - 1 - idx)
 }
 
 const handleScroll = () => {
@@ -562,6 +568,7 @@ const handleScroll = () => {
   autoScrollPending.value = atBottom
   if (atBottom) unreadCount.value = 0
   updateLastSeenFromViewport()
+  recomputeUnreadFromLastSeen()
   if (scrollSaveTimer) clearTimeout(scrollSaveTimer)
   scrollSaveTimer = setTimeout(saveScrollPosition, SCROLL_SAVE_DEBOUNCE)
   if (
@@ -638,20 +645,11 @@ const submit = () => {
     scrollChatToBottom()
   }
 }
-watch(
-  () => props.failedDrafts,
-  (drafts) => {
-    const item = drafts[0]
-    if (!item) return
-    props.dismissFailed?.(item.clientId)
-    const parsed = parseReplyMessage(item.content)
-    const text = parsed ? parsed.text : item.content
-    if (!text || text.startsWith('[sticker:')) return
-    if (!chatInput.value.trim()) chatInput.value = text
-    nextTick(() => chatInputRef.value?.focus())
-  },
-  { deep: true }
-)
+const retryFailedDraft = (draft) => {
+  if (props.sendMessage(draft.content, draft.location)) {
+    props.dismissFailed?.(draft.clientId)
+  }
+}
 
 const toggleStickerPanel = () => {
   showStickerPanel.value = !showStickerPanel.value
@@ -777,8 +775,13 @@ watch(
         lastSeenMessageId.value = newList[newList.length - 1]?.id || ''
         try { localStorage.setItem(SEEN_MESSAGE_KEY, lastSeenMessageId.value) } catch {}
         unreadCount.value = 0
-      } else if (newLen > oldLen && !olderPrepended) {
-        unreadCount.value += (newLen - oldLen)
+      } else if (!olderPrepended) {
+        const oldIds = new Set(oldList.map(message => message.id))
+        const previousNewest = oldList[oldList.length - 1]
+        const newestTime = previousNewest ? new Date(previousNewest.createdAt).getTime() : -Infinity
+        // At the 500-message cap the length stays constant as new messages arrive.
+        unreadCount.value += newList.filter(message => !oldIds.has(message.id)
+          && new Date(message.createdAt).getTime() >= newestTime).length
       }
       lastOldestId = newOldestId
       adjustMetaOverflow()

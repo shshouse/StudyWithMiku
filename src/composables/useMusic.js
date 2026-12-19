@@ -94,9 +94,7 @@ export const useMusic = () => {
     return false
   }
 
-  const loadSongs = async () => {
-    await loadMetingSongs(metingConfig.value.platform, playlistId.value)
-  }
+  const loadSongs = () => loadMetingSongs(metingConfig.value.platform, playlistId.value)
 
   const updateMetingPlaylist = async (platform, id) => {
     await loadMetingSongs(platform, id)
@@ -120,7 +118,7 @@ export const useMusic = () => {
   const setBitrate = (br) => {
     bitrate.value = br
     localStorage.setItem('music_bitrate', br)
-    loadMetingSongs(platform.value, playlistId.value)
+    return loadMetingSongs(platform.value, playlistId.value)
   }
 
   const applyCustomPlaylist = async (p, id) => {
@@ -135,7 +133,7 @@ export const useMusic = () => {
   const resetToLocal = async () => {
     setPlatform('netease')
     resetPlaylistId()
-    await loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
+    return loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
   }
 
   return {

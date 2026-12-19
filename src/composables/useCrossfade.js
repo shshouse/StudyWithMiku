@@ -24,6 +24,8 @@ let reconcileTimer = null
 let playerFade = null
 let duck = null
 let pauseGuardUntil = 0
+let programmaticPause = false
+let breakResumePending = false
 
 const fade = {
   phase: 'idle', // idle | fade | handoff | switch
@@ -460,15 +462,21 @@ const playIfPaused = (ap) => {
   } catch (e) { }
 }
 
+const pauseForBreak = (ap) => {
+  programmaticPause = true
+  try { ap.pause() } catch {} finally { programmaticPause = false }
+}
+
 const fadeMusicOut = (ap, durationInSec = 2, options = {}) => {
   if (!ap || ap.audio.paused) return
+  breakResumePending = true
   settle({ apply: true })
   cancelDuck()
   stopPlayerFade()
   const startVolume = ap.audio.volume
   if (options.immediate || !shouldAnimate()) {
     setVolume(ap, 0)
-    try { ap.pause() } catch (e) { }
+    pauseForBreak(ap)
     return
   }
   const total = Math.max(120, durationInSec * 1000)
@@ -479,12 +487,14 @@ const fadeMusicOut = (ap, durationInSec = 2, options = {}) => {
     setVolume(ap, startVolume * (1 - progress))
     if (progress < 1) return
     stopPlayerFade()
-    try { ap.pause() } catch (e) { }
+    pauseForBreak(ap)
   }, 50)
 }
 
 const fadeMusicIn = (ap, targetVol = null, durationInSec = 2, options = {}) => {
   if (!ap) return
+  if (options.resumeFromBreak && !breakResumePending) return
+  breakResumePending = false
   stopPlayerFade()
   const target = targetVol !== null ? clampVolume(targetVol) : userTargetVolume(ap)
   const remaining = ap.audio.duration - ap.audio.currentTime
@@ -542,6 +552,20 @@ const setupCrossfade = (ap, onSync) => {
   interceptTrigger(ap)
   interceptSetAudio(ap)
   interceptVolume(ap)
+  // APlayer does not emit another pause event when already paused. Intercept
+  // explicit pause calls too, so a user's choice during a break wins.
+  if (!ap._mikuBreakPause) {
+    const originalPause = ap.pause.bind(ap)
+    ap._mikuBreakPause = originalPause
+    ap.pause = (...args) => {
+      if (!programmaticPause) {
+        breakResumePending = false
+        stopPlayerFade()
+        restoreVolume(ap)
+      }
+      return originalPause(...args)
+    }
+  }
   rememberVolume(ap.audio?.volume)
   userPaused = !!ap.audio?.paused
   ap.on('timeupdate', onTimeupdate)
@@ -562,6 +586,11 @@ const cleanup = (ap, onSync) => {
     reconcileTimer = null
   }
   restoreTrigger(ap)
+  breakResumePending = false
+  if (ap?._mikuBreakPause) {
+    ap.pause = ap._mikuBreakPause
+    ap._mikuBreakPause = null
+  }
   if (ap) restoreVolume(ap)
   player = null
   syncSession = null

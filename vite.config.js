@@ -20,7 +20,8 @@ export default defineConfig({
     vue(),
     analyticsPlugin(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // Activate new versions on the next visit; never reload a running timer.
+      registerType: 'prompt',
       includeAssets: ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'robots.txt', '*.mp3', '*.mp4'],
       manifest: {
         name: 'Study With Miku - 初音未来主题自习室',
@@ -60,6 +61,8 @@ export default defineConfig({
         ]
       },
       workbox: {
+        skipWaiting: false,
+        clientsClaim: false,
         globPatterns: ['**/*.{js,css,html,ico,png,svg,mp3}'],
         maximumFileSizeToCacheInBytes: 100 * 1024 * 1024,
         navigateFallback: null,

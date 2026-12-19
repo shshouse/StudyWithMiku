@@ -55,9 +55,9 @@ export function getTokenUserId(studyToken) {
      }
  }
 
-const MIKUMOD_URL = import.meta.env.VITE_MIKUMOD_URL || 'https://mikumod.com'
-const MIKUMOD_API = import.meta.env.VITE_MIKUMOD_API_URL || MIKUMOD_URL
-const STUDY_URL = import.meta.env.VITE_STUDY_URL || 'https://study.mikumod.com'
+const MIKUMOD_URL = import.meta.env?.VITE_MIKUMOD_URL || 'https://mikumod.com'
+const MIKUMOD_API = import.meta.env?.VITE_MIKUMOD_API_URL || MIKUMOD_URL
+const STUDY_URL = import.meta.env?.VITE_STUDY_URL || 'https://study.mikumod.com'
 
 export function useStudyAuth() {
 
@@ -112,22 +112,8 @@ export function useStudyAuth() {
 
 
     const logout = async () => {
-        if (token.value) {
-            try {
-                const response = await fetch(`${MIKUMOD_API}/api/study/logout`, {
-                    method: 'POST',
-                    headers: getAuthHeaders(),
-                    cache: 'no-store',
-                })
-                if (!response.ok && response.status !== 401) {
-                    throw new Error(`退出登录失败: ${response.status}`)
-                }
-            } catch (error) {
-                console.error('Study logout error:', error)
-                return false
-            }
-        }
-
+        const logoutToken = token.value
+        // Clear local identity immediately, including when the network is offline or hangs.
         token.value = ''
         username.value = ''
         userId.value = ''
@@ -137,6 +123,21 @@ export function useStudyAuth() {
         localStorage.removeItem(STUDY_USER_KEY)
         localStorage.removeItem(STUDY_USER_ID_KEY)
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+        if (logoutToken) {
+            try {
+                const response = await fetch(`${MIKUMOD_API}/api/study/logout`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${logoutToken}` },
+                    cache: 'no-store',
+                    signal: AbortSignal.timeout(5000),
+                })
+                if (!response.ok && response.status !== 401) {
+                    console.error('Study logout error:', response.status)
+                }
+            } catch (error) {
+                console.error('Study logout error:', error)
+            }
+        }
         return true
     }
 

@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue'
+import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans } from './studyStorage.js'
 
 const CALENDAR_KEY = 'study_calendar'
 const DAILY_LOG_KEY = 'study_daily_log'
@@ -13,28 +14,14 @@ const formatDate = (date) => {
 const getToday = () => formatDate(new Date())
 
 // 每日学习记录 { '2026-03-27': { studyTime: 3600, pomodoros: 4 } }
-const loadDailyLog = () => {
-  try {
-    const saved = localStorage.getItem(DAILY_LOG_KEY)
-    return saved ? JSON.parse(saved) : {}
-  } catch { return {} }
-}
+const loadDailyLog = () => sanitizeDailyLog(readStoredJson(DAILY_LOG_KEY, {}))
 
-const saveDailyLog = (log) => {
-  localStorage.setItem(DAILY_LOG_KEY, JSON.stringify(log))
-}
+const saveDailyLog = (log) => writeStoredJson(DAILY_LOG_KEY, log)
 
 // 学习计划 { '2026-03-27': [{ id, text, done, color }] }
-const loadPlans = () => {
-  try {
-    const saved = localStorage.getItem(CALENDAR_KEY)
-    return saved ? JSON.parse(saved) : {}
-  } catch { return {} }
-}
+const loadPlans = () => sanitizePlans(readStoredJson(CALENDAR_KEY, {}))
 
-const savePlans = (plans) => {
-  localStorage.setItem(CALENDAR_KEY, JSON.stringify(plans))
-}
+const savePlans = (plans) => writeStoredJson(CALENDAR_KEY, plans)
 
 const dailyLog = ref(loadDailyLog())
 const plans = ref(loadPlans())
@@ -47,12 +34,14 @@ export function useCalendar() {
 
   const prevMonth = () => {
     const d = new Date(currentMonth.value)
+    d.setDate(1)
     d.setMonth(d.getMonth() - 1)
     currentMonth.value = d
   }
 
   const nextMonth = () => {
     const d = new Date(currentMonth.value)
+    d.setDate(1)
     d.setMonth(d.getMonth() + 1)
     currentMonth.value = d
   }
@@ -154,14 +143,10 @@ export function useCalendar() {
   })
 
   const setCalendarData = (data) => {
-    if (data.dailyLog) {
-      dailyLog.value = data.dailyLog
-      saveDailyLog(data.dailyLog)
-    }
-    if (data.plans) {
-      plans.value = data.plans
-      savePlans(data.plans)
-    }
+    dailyLog.value = sanitizeDailyLog(data?.dailyLog)
+    plans.value = sanitizePlans(data?.plans)
+    saveDailyLog(dailyLog.value)
+    savePlans(plans.value)
   }
 
   return {

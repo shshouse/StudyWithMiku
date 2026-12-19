@@ -65,6 +65,8 @@ const numberOrNull = (value) => typeof value === 'number' && Number.isFinite(val
 const pad2 = (value) => String(value).padStart(2, '0')
 const normalizeDate = (value) => {
     if (typeof value !== 'string' || !value) return ''
+    // Date-only strings must remain civil dates in time zones west of UTC.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
     const parsed = new Date(value)
     return Number.isNaN(parsed.getTime())
         ? ''
@@ -103,8 +105,8 @@ const mergeStats = (base, local, remote) => {
 
         if (localDate === remoteDate) {
             const baseValue = numberOrNull(baseStats[key])
-            result[key] = baseDate === localDate && baseValue !== null
-                ? remoteValue + Math.max(0, localValue - baseValue)
+            result[key] = isObject(base)
+                ? remoteValue + Math.max(0, localValue - (baseDate === localDate ? (baseValue ?? 0) : 0))
                 : Math.max(localValue, remoteValue)
         } else if (localDate > remoteDate) {
             result[key] = localValue
@@ -163,10 +165,42 @@ const mergeTodos = (base, local, remote) => {
     return result
 }
 
+const mergeSettings = (base, local, remote) => {
+    const result = mergeValue(base, local, remote)
+    if (isObject(result) && (Array.isArray(local?.countdowns) || Array.isArray(remote?.countdowns))) {
+        result.countdowns = mergeTodos(base?.countdowns, local?.countdowns ?? [], remote?.countdowns ?? [])
+    }
+    return result
+}
+
 export function mergeStudyData(base, local, remote) {
     return {
         stats: mergeStats(base?.stats, local?.stats, remote?.stats),
         todos: mergeTodos(base?.todos, local?.todos, remote?.todos),
-        settings: mergeValue(base?.settings, local?.settings, remote?.settings),
+        settings: mergeSettings(base?.settings, local?.settings, remote?.settings),
     }
+}
+
+// The API's calendar format stays unchanged; the acknowledged snapshot lives only locally.
+export function mergeCalendarData(base, local, remote) {
+    const dailyLog = {}
+    const dates = new Set([...Object.keys(local?.dailyLog ?? {}), ...Object.keys(remote?.dailyLog ?? {})])
+    for (const date of dates) {
+        const localLog = local?.dailyLog?.[date] ?? {}
+        const remoteLog = remote?.dailyLog?.[date] ?? {}
+        const baseLog = base?.dailyLog?.[date]
+        dailyLog[date] = {}
+        for (const key of ['studyTime', 'pomodoros']) {
+            const l = numberOrNull(localLog[key]) ?? 0
+            const r = numberOrNull(remoteLog[key]) ?? 0
+            const b = base ? (numberOrNull(baseLog?.[key]) ?? 0) : null
+            dailyLog[date][key] = b === null ? Math.max(l, r) : r + Math.max(0, l - b)
+        }
+    }
+    const plans = {}
+    const planDates = new Set([...Object.keys(local?.plans ?? {}), ...Object.keys(remote?.plans ?? {})])
+    for (const date of planDates) {
+        plans[date] = mergeTodos(base?.plans?.[date], local?.plans?.[date] ?? [], remote?.plans?.[date] ?? [])
+    }
+    return { dailyLog, plans }
 }

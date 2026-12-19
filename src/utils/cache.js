@@ -1,63 +1,56 @@
 const cache = {
   videos: new Map(),
-  audios: new Map()
+  audios: new Map(),
 }
 
-export const getVideo = (src) => {
-  return new Promise((resolve, reject) => {
-    if (cache.videos.has(src)) {
-      resolve(cache.videos.get(src))
-      return
-    }
+const getMedia = (type, tag, src) => {
+  const entries = cache[type]
+  if (entries.has(src)) return entries.get(src).promise
 
-    const video = document.createElement('video')
-    video.src = src
-    video.preload = 'auto'
-    video.onloadeddata = () => {
-      cache.videos.set(src, video)
-      resolve(video)
+  const media = document.createElement(tag)
+  let cancel
+  const promise = new Promise((resolve, reject) => {
+    const detachHandlers = () => {
+      media.onloadeddata = null
+      media.onerror = null
     }
-    video.onerror = reject
+    cancel = () => {
+      detachHandlers()
+      reject(new Error('Media cache cleared'))
+    }
+    media.onloadeddata = () => {
+      detachHandlers()
+      resolve(media)
+    }
+    media.onerror = (error) => {
+      detachHandlers()
+      entries.delete(src)
+      reject(error)
+    }
   })
+  entries.set(src, { media, promise, cancel })
+  media.preload = 'auto'
+  media.src = src
+  return promise
 }
 
-export const getAudio = (src) => {
-  return new Promise((resolve, reject) => {
-    if (cache.audios.has(src)) {
-      resolve(cache.audios.get(src))
-      return
-    }
+export const getVideo = src => getMedia('videos', 'video', src)
+export const getAudio = src => getMedia('audios', 'audio', src)
+export const preloadVideos = urls => Promise.all(urls.map(getVideo))
+export const preloadAudios = urls => Promise.all(urls.map(getAudio))
 
-    const audio = document.createElement('audio')
-    audio.src = src
-    audio.preload = 'auto'
-    audio.onloadeddata = () => {
-      cache.audios.set(src, audio)
-      resolve(audio)
-    }
-    audio.onerror = reject
-  })
-}
-export const preloadVideos = (urls) => {
-  return Promise.all(urls.map(url => getVideo(url)))
-}
-export const preloadAudios = (urls) => {
-  return Promise.all(urls.map(url => getAudio(url)))
-}
 export const clearCache = (type) => {
-  if (cache[type]) {
-    if (type === 'videos' || type === 'audios') {
-      cache[type].forEach((media) => {
-        if (media && typeof media.remove === 'function') {
-          media.remove()
-        }
-      })
-      cache[type].clear()
-    } else {
-      cache[type].clear()
-    }
-  }
+  const entries = cache[type]
+  if (!entries) return
+  entries.forEach(({ media, cancel }) => {
+    cancel()
+    media.pause?.()
+    media.removeAttribute('src')
+    media.load?.()
+    media.remove?.()
+  })
+  entries.clear()
 }
 export const clearAllCache = () => {
-  Object.keys(cache).forEach(type => clearCache(type))
+  Object.keys(cache).forEach(clearCache)
 }

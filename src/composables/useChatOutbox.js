@@ -24,7 +24,7 @@ const loadEntries = () => {
   }
   if (!Array.isArray(stored)) return []
   return stored
-    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string' && !item.failed)
+    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string')
     .map(item => ({
       clientId: item.clientId,
       userId: String(item.userId || ''),
@@ -32,12 +32,16 @@ const loadEntries = () => {
       location: String(item.location || ''),
       createdAt: Number(item.createdAt) || Date.now(),
       attempts: Number(item.attempts) || 0,
+      failed: !!item.failed,
+      error: String(item.error || ''),
     }))
 }
 
 export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, send }) {
-  const entries = ref(loadEntries())
-  const failedDrafts = ref([])
+  const stored = loadEntries()
+  const entries = ref(stored.filter(item => !item.failed))
+  const failedEntries = ref(stored.filter(item => item.failed))
+  const failedDrafts = computed(() => failedEntries.value.filter(item => item.userId === currentUserId()))
   const inFlightId = ref('')
 
   let ackTimer = null
@@ -45,7 +49,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const persist = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([...entries.value, ...failedEntries.value]))
     } catch {
     }
   }
@@ -69,17 +73,14 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const failEntry = (entry, message) => {
     entries.value = entries.value.filter(item => item.clientId !== entry.clientId)
+    failedEntries.value = [...failedEntries.value, { ...entry, failed: true, error: message }]
     persist()
-    failedDrafts.value = [...failedDrafts.value, {
-      clientId: entry.clientId,
-      content: entry.content,
-      location: entry.location,
-      error: message,
-    }]
+    scheduleFlush(SEND_PACE_MS)
   }
 
   const dismissFailed = (clientId) => {
-    failedDrafts.value = failedDrafts.value.filter(item => item.clientId !== clientId)
+    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId || item.userId !== currentUserId())
+    persist()
   }
 
   const pendingMessages = computed(() => {
@@ -139,11 +140,14 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const confirm = (clientId) => {
     if (!clientId) return null
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
-    const entry = entries.value.find(item => item.clientId === clientId)
+    const entry = findEntry(clientId) || failedEntries.value.find(item => item.clientId === clientId)
     if (!entry) return null
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
     entries.value = entries.value.filter(item => item.clientId !== clientId)
+    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId)
     persist()
     scheduleFlush(SEND_PACE_MS)
     return entry
@@ -154,8 +158,10 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     const entry = findEntry(clientId)
     if (!entry) return false
 
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
 
     if (code === 'rate_limited') {
       scheduleFlush(SEND_PACE_MS)
