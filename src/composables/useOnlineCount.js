@@ -163,7 +163,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             const incoming = Array.isArray(data.messages)
               ? data.messages.map(normalizeChatMessage).filter(Boolean)
               : []
-            // Prepend older messages, dedup against current list
             messages.value = dedupAndSort([...incoming, ...messages.value])
             hasMoreHistory.value = !!data.hasMore
             isLoadingHistory.value = false
@@ -204,7 +203,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             } else {
               chatError.value = data.message || '连接异常'
             }
-            // Release the loading lock so the user can retry/scroll again
             if (data.code === 'rate_limited' && pendingLoadCursor !== null) {
               isLoadingHistory.value = false
               pendingLoadCursor = null

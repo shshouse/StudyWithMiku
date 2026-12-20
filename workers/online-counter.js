@@ -9,7 +9,6 @@ const HISTORY_THROTTLE_MS = 400
 const TOKEN_EXPIRY_SECONDS = 30 * 24 * 60 * 60
 const CLOCK_SKEW_TOLERANCE_SECONDS = 60
 const CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/
-// 客户端据此决定能不能依赖 ack 重发。没有握手的老客户端会忽略这条消息。
 const SERVER_CAPS = ['client_id_v1', 'chat_ack_v1']
 
 const sanitizeLocation = (value) => {
@@ -37,11 +36,8 @@ const getAdminUserIds = (env) => new Set(
 )
 
 const sanitizeUsername = (value) => String(value || '').trim().slice(0, MAX_USERNAME_LENGTH)
-
-// 只校验格式，不维护贴纸清单：新增贴纸不该要求重新部署 worker
 const STICKER_MESSAGE_PATTERN = /^\[sticker:\d{1,4}\]$/
 const isStickerMessage = (value) => STICKER_MESSAGE_PATTERN.test(String(value || ''))
-
 const sanitizeClientId = (value) => {
   const str = String(value || '').trim()
   return CLIENT_ID_PATTERN.test(str) ? str : ''
@@ -153,7 +149,6 @@ const verifyStudyToken = async (token, env) => {
 const getTokenValidFrom = async (userId, env) => {
   const baseUrl = String(env.SUPABASE_URL || '').replace(/\/+$/, '')
   const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY
-  // 吊销功能还没配置或还没建表时按未启用处理，不能因此让所有人发不出消息
   if (!baseUrl || !serviceKey) return 0
 
   const response = await fetch(
@@ -572,7 +567,6 @@ export class OnlineCounter {
     if (clientId) {
       const dedupe = await this.messageExists(clientId)
       if (dedupe === 'unknown') {
-        // 无法确认是否已写入时不能放行，否则重发会变成第二条消息
         this.sendError(ws, 'persistence_failed', '消息保存失败，请稍后重试', clientId)
         return
       }
@@ -763,7 +757,6 @@ export class OnlineCounter {
           .bind(message.id, CHAT_ROOM_ID, message.userId, message.username, message.content, createdAt, message.location || ''),
       ])
 
-      // changes 为 0 表示这行已经存在，本次是重发而不是新消息
       const changes = results?.[1]?.meta ? Number(results[1].meta.changes) : null
       return changes === 0 ? 'duplicate' : 'saved'
     } catch (err) {

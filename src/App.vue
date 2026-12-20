@@ -351,7 +351,6 @@ const onVideoStalled = (slotIndex) => {
   }, 5000)
 }
 
-// 监听显示/隐藏状态变化
 watch(showControls, (newValue) => {
   if (aplayer.value && aplayerInitialized.value) {
     const playerElement = document.getElementById('aplayer')
@@ -469,7 +468,6 @@ onMounted(() => {
       }, 50)
     }
     
-    // 设置播放器样式（opacity 等 loadSongs 完成后再显示，避免空壳）
     const playerElement = document.getElementById('aplayer')
     if (playerElement) {
       playerElement.style.transition = 'opacity 0.3s ease'
