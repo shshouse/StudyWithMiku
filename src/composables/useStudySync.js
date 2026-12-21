@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { useStudyAuth } from './useStudyAuth.js'
-import { deepEqual, mergeStudyData } from './studyDataMerge.js'
+import { deepEqual, diffCalendarData, mergeStudyData } from './studyDataMerge.js'
 
 const MIKUMOD_API = import.meta.env.VITE_MIKUMOD_API_URL
 
@@ -16,6 +16,7 @@ export function useStudySync({ onDataMerged } = {}) {
 
     let syncUserId = ''
     let baseline = null
+    let calendarBaseline = null
     let dataQueue = Promise.resolve()
     let calendarQueue = Promise.resolve()
 
@@ -30,6 +31,7 @@ export function useStudySync({ onDataMerged } = {}) {
         if (syncUserId === currentUserId) return currentUserId
         syncUserId = currentUserId
         baseline = null
+        calendarBaseline = null
         dataQueue = Promise.resolve()
         calendarQueue = Promise.resolve()
         return currentUserId
@@ -202,7 +204,7 @@ export function useStudySync({ onDataMerged } = {}) {
 
     const fetchCalendar = async () => {
         if (!isLoggedIn.value) return null
-        ensureUserState()
+        const currentUserId = ensureUserState()
 
         try {
             const res = await fetch(`${MIKUMOD_API}/api/study/calendar`, {
@@ -217,7 +219,11 @@ export function useStudySync({ onDataMerged } = {}) {
             if (!res.ok) throw new Error(`日历读取失败: ${res.status}`)
 
             const result = await res.json()
-            return result.data ?? { dailyLog: {}, plans: {} }
+            const calendarData = result.data ?? { dailyLog: {}, plans: {} }
+            if (syncUserId === currentUserId) {
+                calendarBaseline = clone(calendarData)
+            }
+            return calendarData
         } catch (error) {
             console.error('Fetch calendar error:', error)
             throw error
@@ -226,17 +232,24 @@ export function useStudySync({ onDataMerged } = {}) {
 
     const pushCalendar = (dailyLog, plans) => {
         if (!isLoggedIn.value) return Promise.resolve(false)
-        ensureUserState()
-        const body = JSON.stringify({ dailyLog, plans })
+        const currentUserId = ensureUserState()
+        const snapshot = clone({ dailyLog: dailyLog || {}, plans: plans || {} })
         const headers = getNoStoreHeaders()
 
         const run = async () => {
+            if (syncUserId !== currentUserId || !isLoggedIn.value) {
+                return false
+            }
+            const { hasChanges, payload } = diffCalendarData(calendarBaseline, snapshot)
+            if (!hasChanges) {
+                return true
+            }
             try {
                 const res = await fetch(`${MIKUMOD_API}/api/study/calendar`, {
                     method: 'PUT',
                     headers,
                     cache: 'no-store',
-                    body,
+                    body: JSON.stringify(payload),
                 })
 
                 if (res.status === 401) {
@@ -244,6 +257,9 @@ export function useStudySync({ onDataMerged } = {}) {
                     return false
                 }
                 if (!res.ok) throw new Error(`日历保存失败: ${res.status}`)
+                if (syncUserId === currentUserId) {
+                    calendarBaseline = snapshot
+                }
                 return true
             } catch (error) {
                 console.error('Push calendar error:', error)

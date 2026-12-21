@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mergeStudyData } from './studyDataMerge.js'
+import { diffCalendarData, mergeStudyData } from './studyDataMerge.js'
 
 const stats = (totalStudyTime, totalPomodoros, extra = {}) => ({
     totalStudyTime,
@@ -132,4 +132,41 @@ test('无法解析的日期不会让合并抛错', () => {
     const merged = mergeStudyData(undefined, { stats: stats(10, 1, { lastDate: 'garbage' }) }, { stats: stats(20, 2) })
 
     assert.equal(merged.stats.totalStudyTime, 20)
+})
+
+test('日历无变动时不生成同步载荷', () => {
+    const base = {
+        dailyLog: { '2026-12-20': { studyTime: 1800, pomodoros: 1 } },
+        plans: { '2026-12-20': [{ id: 1, text: '背单词', done: false }] },
+    }
+    const diff = diffCalendarData(base, structuredClone(base))
+    assert.equal(diff.hasChanges, false)
+    assert.deepEqual(diff.payload, {})
+})
+
+test('日历增量只提交变动日期，清空无时长日期走 deleteDates', () => {
+    const base = {
+        dailyLog: {
+            '2026-12-19': { studyTime: 1800, pomodoros: 1 },
+            '2026-12-20': { studyTime: 3600, pomodoros: 2 },
+        },
+        plans: {
+            '2026-12-20': [{ id: 1, text: '高数', done: false }],
+            '2026-12-21': [{ id: 2, text: '英语', done: false }],
+        },
+    }
+    const next = {
+        dailyLog: {
+            '2026-12-19': { studyTime: 1800, pomodoros: 1 },
+            '2026-12-20': { studyTime: 5400, pomodoros: 3 },
+        },
+        plans: {},
+    }
+    const diff = diffCalendarData(base, next)
+    assert.equal(diff.hasChanges, true)
+    assert.deepEqual(diff.payload, {
+        dailyLog: { '2026-12-20': { studyTime: 5400, pomodoros: 3 } },
+        plans: { '2026-12-20': [] },
+        deleteDates: ['2026-12-21'],
+    })
 })
