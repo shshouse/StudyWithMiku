@@ -47,12 +47,15 @@ export const extractPlaylistId = (input) => {
   m = raw.match(/spotify:playlist:([A-Za-z0-9]{22})/i)
   if (m) return { id: m[1], platform: 'spotify', raw }
 
-  // 裸 22 位 ID 必须至少含一个字母，避免与 5~20 位纯数字歌单 ID 混淆
+  // 裸 22 位 ID 必须含字母，避免误判纯数字串
   if (/^(?=.*[A-Za-z])[A-Za-z0-9]{22}$/.test(raw)) {
     return { id: raw, platform: 'spotify', raw }
   }
 
   const platform = detectPlatform(raw)
+  if (platform === 'spotify') {
+    return { id: '', platform: 'spotify', raw }
+  }
 
   if (platform === 'bilibili' || /^ml\d{1,20}$/i.test(raw)) {
     if (/https?:\/\/(?:www\.)?b23\.tv\//i.test(raw)) {

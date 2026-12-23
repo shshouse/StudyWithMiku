@@ -64,6 +64,15 @@ test('extractPlaylistId parses Spotify playlist links, URIs, and bare IDs', () =
       raw: '37i9dQZF1DXcBWIGoYBM5M',
     }
   )
+
+  assert.deepEqual(
+    extractPlaylistId('https://open.spotify.com/track/1234567890abcdef123456'),
+    {
+      id: '',
+      platform: 'spotify',
+      raw: 'https://open.spotify.com/track/1234567890abcdef123456',
+    }
+  )
 })
 
 test('extractPlaylistId parses Bilibili favlist URLs and ml IDs, rejects b23.tv', () => {

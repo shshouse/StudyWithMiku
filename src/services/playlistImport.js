@@ -96,7 +96,7 @@ export const saveCachedImport = (
 
 export const clearSessionSongs = (platform, id) => {
   try {
-    const prefix = `${SONGS_CACHE_PREFIX}${platform}_${id}`
+    const prefix = `${SONGS_CACHE_PREFIX}${platform}_${id}_`
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const k = sessionStorage.key(i)
       if (k && k.startsWith(prefix)) {
@@ -183,13 +183,14 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
       const url = `${apiBase}/import/spotify?id=${encodeURIComponent(id)}`
       const data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, fetchImpl })
       if (data?.error || !Array.isArray(data?.tracks)) {
-        return { name: '', tracks: [], rawTotal: 0, truncated: false, error: 'service_unavailable' }
+        return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'service_unavailable' }
       }
       return {
         name: String(data.name || ''),
         tracks: data.tracks,
         rawTotal: data.tracks.length,
         truncated: Boolean(data.truncated),
+        partial: false,
         error: '',
       }
     }
@@ -199,14 +200,25 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
       let name = ''
       let rawTotal = 0
       let hasMore = true
+      let partial = false
       let pn = 1
 
       while (hasMore && pn <= MAX_BILI_PAGES && tracks.length < MAX_BILI_TRACKS) {
         if (signal?.aborted) {
-          return { name: '', tracks: [], rawTotal: 0, truncated: false, error: 'aborted' }
+          return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'aborted' }
         }
         const url = `${apiBase}/import/bilibili?id=${encodeURIComponent(id)}&pn=${pn}`
-        const data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, fetchImpl })
+        let data
+        try {
+          data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, fetchImpl })
+        } catch (pageErr) {
+          if (signal?.aborted || pageErr?.name === 'AbortError') {
+            return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'aborted' }
+          }
+          if (pn === 1) throw pageErr
+          partial = true
+          break
+        }
         if (data?.error) {
           if (pn === 1) {
             const code = String(data.error)
@@ -215,9 +227,11 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
               tracks: [],
               rawTotal: 0,
               truncated: false,
+              partial: false,
               error: code === 'bili_unavailable' ? 'bili_unavailable' : 'service_unavailable',
             }
           }
+          partial = true
           break
         }
         if (!name && data?.name) name = String(data.name)
@@ -237,7 +251,8 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
         name,
         tracks,
         rawTotal: finalRawTotal,
-        truncated: finalRawTotal > tracks.length,
+        truncated: !partial && finalRawTotal > tracks.length,
+        partial,
         error: '',
       }
     }
@@ -338,9 +353,9 @@ export const buildSongs = async (
   platform,
   id,
   items,
-  { bitrate = DEFAULT_BITRATE, signal, fetchSongByIdImpl = fetchSongById, now = Date.now() } = {}
+  { bitrate = DEFAULT_BITRATE, refresh = false, signal, fetchSongByIdImpl = fetchSongById, now = Date.now() } = {}
 ) => {
-  const cachedSongs = getSessionSongs(platform, id, bitrate, now)
+  const cachedSongs = refresh ? null : getSessionSongs(platform, id, bitrate, now)
   if (cachedSongs) return cachedSongs
 
   const matchedItems = items.filter(item => item && item.neteaseId)
@@ -407,13 +422,9 @@ export const loadImportedPlaylist = async (
   const fetchImpl = deps.fetchImpl
   const fetchSongByIdImpl = deps.fetchSongByIdImpl || fetchSongById
 
-  if (refresh) {
-    clearCachedImport(platform, id)
-  }
-
   let cached = refresh ? null : getCachedImport(platform, id, { now: nowFn() })
   if (!cached) {
-    const { name, tracks, rawTotal, truncated, error } = await readTracks(platform, id, onProgress, {
+    const { name, tracks, rawTotal, truncated, partial, error } = await readTracks(platform, id, onProgress, {
       signal,
       apiBase,
       fetchImpl,
@@ -465,7 +476,10 @@ export const loadImportedPlaylist = async (
       items,
       rawTotal: rawTotal || items.length,
       truncated: Boolean(truncated),
-      partial: failedCount > 0,
+      partial: Boolean(partial || failedCount > 0),
+    }
+    if (refresh) {
+      clearSessionSongs(platform, id)
     }
     saveCachedImport(platform, id, cached, { now: nowFn() })
   }
@@ -474,6 +488,7 @@ export const loadImportedPlaylist = async (
   const songs = matchedCount > 0
     ? await buildSongs(platform, id, cached.items, {
       bitrate,
+      refresh,
       signal,
       fetchSongByIdImpl,
       now: nowFn(),

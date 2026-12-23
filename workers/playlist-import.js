@@ -35,6 +35,7 @@ class UpstreamError extends Error {
 const readTextWithLimit = async (response, maxBytes) => {
   const declared = Number.parseInt(response.headers.get('content-length') || '', 10)
   if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel?.()
     throw new UpstreamError('response_too_large', 502)
   }
   if (!response.body) {
@@ -402,10 +403,10 @@ const searchNeteaseSongs = async (keyword, fetchImpl) => {
       }
       const data = await upstream.json()
       const code = Number(data?.code)
-      if (Number.isFinite(code) && code !== 200) {
+      if (code !== 200) {
         const isRiskControl = code === -460 || code === -462 || code === 405
         throw new UpstreamError(
-          isRiskControl ? 'netease_rate_limited' : `netease_code_${code}`,
+          isRiskControl ? 'netease_rate_limited' : `netease_code_${Number.isFinite(code) ? code : 'invalid'}`,
           isRiskControl ? 429 : 502
         )
       }
@@ -431,7 +432,7 @@ const putEdgeCache = async (cache, ctx, cacheKey, data, ttlSeconds) => {
     },
   })
   if (ctx && typeof ctx.waitUntil === 'function') {
-    ctx.waitUntil(cache.put(cacheKey, cacheable))
+    ctx.waitUntil(Promise.resolve(cache.put(cacheKey, cacheable)).catch(() => {}))
   } else {
     await cache.put(cacheKey, cacheable)
   }
@@ -599,7 +600,13 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
       return jsonResponse({ match: null }, { headers: cors })
     }
 
-    const cacheKey = buildEdgeCacheKey(url, ['q', 'artist', 'duration', 'bvid'])
+    const normalizedUrl = new URL(url.origin + url.pathname)
+    if (q) normalizedUrl.searchParams.set('q', q)
+    if (artist) normalizedUrl.searchParams.set('artist', artist)
+    if (durationMs > 0) normalizedUrl.searchParams.set('duration', String(durationMs))
+    if (bvid) normalizedUrl.searchParams.set('bvid', bvid)
+
+    const cacheKey = buildEdgeCacheKey(normalizedUrl, ['q', 'artist', 'duration', 'bvid'])
     const hit = cache ? await cache.match(cacheKey) : null
     if (hit) return withCors(hit, origin, env)
 

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   getCachedImport,
   saveCachedImport,
+  clearSessionSongs,
   replaceIdParam,
   loadImportedPlaylist,
 } from './playlistImport.js'
@@ -195,4 +196,66 @@ test('readTracks classifies network failures and replaceIdParam respects query p
     replaceIdParam('https://api.example.com/meting/?uid=100&server=netease&type=url&id=100&br=320', '100', '999'),
     'https://api.example.com/meting/?uid=100&server=netease&type=url&id=999&br=320'
   )
+})
+
+test('clearSessionSongs does not delete sibling playlists sharing numeric ID prefix', (t) => {
+  const { session } = installStorages(t)
+  session.setItem('import_songs_bilibili_1234_2000', '{"songs":[1]}')
+  session.setItem('import_songs_bilibili_12345_2000', '{"songs":[2]}')
+
+  clearSessionSongs('bilibili', '1234')
+
+  assert.equal(session.getItem('import_songs_bilibili_1234_2000'), null)
+  assert.equal(session.getItem('import_songs_bilibili_12345_2000'), '{"songs":[2]}')
+})
+
+test('failed refresh preserves existing working localStorage cache and Bilibili pn>1 error keeps page 1 as partial', async (t) => {
+  installStorages(t)
+  saveCachedImport('spotify', '676XV7gNciksY7Hdid8AQY', {
+    name: 'Previously Cached',
+    items: [{ title: 'fill up', artist: 'Seren Azuma', neteaseId: '1892579771', cover: '', matchedName: 'fill up', matchedArtist: '東雪蓮' }],
+  })
+
+  const failedRefresh = await loadImportedPlaylist('spotify', '676XV7gNciksY7Hdid8AQY', {
+    refresh: true,
+    deps: {
+      apiBase: 'https://worker.example',
+      fetchImpl: async () => new Response(JSON.stringify({ error: 'upstream_timeout' }), { status: 504 }),
+      fetchSongByIdImpl: async () => null,
+    },
+  })
+  assert.equal(failedRefresh.error, 'service_unavailable')
+  assert.equal(getCachedImport('spotify', '676XV7gNciksY7Hdid8AQY')?.name, 'Previously Cached')
+
+  const partialBili = await loadImportedPlaylist('bilibili', '1052622027', {
+    deps: {
+      apiBase: 'https://worker.example',
+      fetchImpl: async (url) => {
+        if (url.includes('pn=1')) {
+          return new Response(JSON.stringify({
+            name: '分页收藏夹',
+            total: 40,
+            hasMore: true,
+            tracks: [{ title: 'Lemon', query: 'Lemon', artistHint: '米津玄師', durationMs: 256000, bvid: 'BV1xx411c7mD' }],
+          }), { status: 200 })
+        }
+        if (url.includes('pn=2')) {
+          return new Response(JSON.stringify({ error: 'bili_rate_limited' }), { status: 429 })
+        }
+        return new Response(JSON.stringify({
+          match: { id: '536622304', name: 'Lemon', artist: '米津玄師', cover: '', score: 1 },
+        }), { status: 200 })
+      },
+      fetchSongByIdImpl: async () => ({
+        name: 'Lemon',
+        artist: '米津玄師',
+        url: 'https://api.example.com/meting/?server=netease&type=url&id=536622304',
+        cover: '',
+        lrc: '',
+      }),
+    },
+  })
+
+  assert.equal(partialBili.matched, 1)
+  assert.equal(getCachedImport('bilibili', '1052622027')?.partial, true)
 })

@@ -281,3 +281,43 @@ test('handlePlaylistImportRequest rejects oversized Spotify HTML above byte limi
   assert.equal(isPlaylistImportPath('/import/spotify'), true)
   assert.equal(isPlaylistImportPath('/ws'), false)
 })
+
+test('handlePlaylistImportRequest canonicalizes /match/netease cache key params and rejects missing NetEase code', async () => {
+  const cache = createMemoryCache()
+  let calls = 0
+  const fetchImpl = async () => {
+    calls++
+    return new Response(JSON.stringify({
+      code: 200,
+      result: {
+        songs: [{ id: 536622304, name: 'Lemon', ar: [{ name: '米津玄師' }], al: { picUrl: '' }, dt: 256000, fee: 0, privilege: { st: 0, pl: 320000 } }],
+      },
+    }), { status: 200 })
+  }
+
+  const res1 = await handlePlaylistImportRequest(
+    new Request('https://worker.example/match/netease?q=%20Lemon%20&duration=0&bvid=not_a_bvid', { headers: { Origin: ORIGIN } }),
+    {},
+    null,
+    { cache, fetchImpl }
+  )
+  assert.equal(res1.status, 200)
+  assert.equal(calls, 1)
+
+  const res2 = await handlePlaylistImportRequest(
+    new Request('https://worker.example/match/netease?q=Lemon', { headers: { Origin: ORIGIN } }),
+    {},
+    null,
+    { cache, fetchImpl }
+  )
+  assert.equal(res2.status, 200)
+  assert.equal(calls, 1)
+
+  const malformed = await handlePlaylistImportRequest(
+    new Request('https://worker.example/match/netease?q=MalformedResp', { headers: { Origin: ORIGIN } }),
+    {},
+    null,
+    { cache, fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }) }
+  )
+  assert.equal(malformed.status, 502)
+})
