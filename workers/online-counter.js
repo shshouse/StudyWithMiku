@@ -1,4 +1,16 @@
 import { LOCATION_WHITELIST } from '../src/data/locations.js'
+import {
+  BROWSER_UA,
+  PLAYLIST_ID_PATTERN,
+  getCorsHeaders,
+  isOriginAllowed,
+  jsonResponse,
+  withCors,
+} from './http.js'
+import {
+  handlePlaylistImportRequest,
+  isPlaylistImportPath,
+} from './playlist-import.js'
 const CHAT_ROOM_ID = 'global'
 const MAX_USERNAME_LENGTH = 40
 const MAX_MESSAGE_LENGTH = 500
@@ -60,15 +72,6 @@ const parseCursor = (value) => {
   if (value === null || value === undefined || value === '') return null
   const n = Number.parseInt(value, 10)
   return Number.isFinite(n) && n > 0 ? n : null
-}
-
-const jsonResponse = (data, init = {}) => {
-  const headers = new Headers(init.headers || {})
-  headers.set('Content-Type', 'application/json; charset=utf-8')
-  return new Response(JSON.stringify(data), {
-    ...init,
-    headers,
-  })
 }
 
 const base64UrlDecode = (value) => {
@@ -183,32 +186,6 @@ const verifyActiveStudyToken = async (token, env) => {
   }
 }
 
-const getAllowedOrigins = (env) => {
-  const configured = String(env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map(origin => origin.trim())
-    .filter(Boolean)
-
-  return Array.from(new Set([
-    'https://study.mikumod.com',
-    ...configured,
-  ]))
-}
-
-const isOriginAllowed = (origin, env) => !!origin && getAllowedOrigins(env).includes(origin)
-
-const getCorsHeaders = (origin, env) => {
-  if (!isOriginAllowed(origin, env)) return {}
-
-  return {
-    'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, Cache-Control, Pragma',
-    'Access-Control-Max-Age': '86400',
-    Vary: 'Origin, Authorization, Access-Control-Request-Method, Access-Control-Request-Headers',
-  }
-}
-
 export const getUserStats = async (db, userId) => {
   if (!db || !userId) return null
 
@@ -265,8 +242,6 @@ const getCounterStub = (env) => {
   const id = env.ONLINE_COUNTER.idFromName(CHAT_ROOM_ID)
   return env.ONLINE_COUNTER.get(id)
 }
-const PLAYLIST_ID_PATTERN = /^\d{1,20}$/
-const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
 
 const PLAYLIST_NAME_SOURCES = {
   netease: (id) => ({
@@ -322,19 +297,6 @@ const fetchPlaylistName = async (platform, id) => {
     console.error(`playlist-name attempt ${attempt + 1} failed: ${reason}`)
   }
   return { name: '', reason }
-}
-
-const withCors = (response, origin, env) => {
-  const headers = new Headers(response.headers)
-  for (const [key, value] of Object.entries(getCorsHeaders(origin, env))) {
-    headers.set(key, value)
-  }
-
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
 }
 
 export class OnlineCounter {
@@ -767,7 +729,7 @@ export class OnlineCounter {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url)
     const origin = request.headers.get('Origin')
 
@@ -776,6 +738,22 @@ export default {
         status: 204,
         headers: getCorsHeaders(origin, env),
       })
+    }
+
+    if (isPlaylistImportPath(url.pathname)) {
+      try {
+        return await handlePlaylistImportRequest(request, env, ctx)
+      } catch (err) {
+        console.error(JSON.stringify({
+          message: 'playlist import unhandled error',
+          path: url.pathname,
+          error: err instanceof Error ? err.message : String(err),
+        }))
+        return jsonResponse(
+          { error: 'internal_error' },
+          { status: 500, headers: getCorsHeaders(origin, env) }
+        )
+      }
     }
 
     if (url.pathname === '/health') {
