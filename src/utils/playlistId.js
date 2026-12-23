@@ -1,25 +1,3 @@
-/**
- * 从粘贴的分享链接或文本中提取歌单 ID，并按域名识别平台。
- *
- * 支持的格式：
- *   网易云   https://music.163.com/playlist?id=6957642654
- *            https://music.163.com/#/playlist?id=6957642654
- *            https://y.music.163.com/m/playlist?id=6957642654&userid=xxx
- *            分享文本：「分享歌单... https://163cn.tv/xxxx 」
- *   QQ音乐   https://y.qq.com/n/ryqq/playlist/7455666076
- *            https://y.qq.com/n/yqq/playlist/7455666076.html
- *            https://i.y.qq.com/n2/m/share/details/taoge.html?id=7455666076
- *            分享文本：「分享歌单... https://c6.y.qq.com/base/fcgi-bin/u?__=xxx 」
- *   Spotify  https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M
- *            https://open.spotify.com/intl-zh/playlist/37i9dQZF1DXcBWIGoYBM5M?si=xxx
- *            spotify:playlist:37i9dQZF1DXcBWIGoYBM5M
- *   B站收藏夹 https://space.bilibili.com/686127/favlist?fid=1052622027
- *            https://www.bilibili.com/medialist/detail/ml1052622027
- *            https://www.bilibili.com/list/ml1052622027
- *            ml1052622027
- *   纯数字   6957642654
- */
-
 const PLATFORM_HOSTS = [
   { platform: 'netease', test: /(^|\.)(music\.163\.com|163cn\.tv|163\.com)$/i },
   { platform: 'tencent', test: /(^|\.)(y\.qq\.com|qq\.com|qqmusic\.qq\.com)$/i },
@@ -47,7 +25,6 @@ export const extractPlaylistId = (input) => {
   m = raw.match(/spotify:playlist:([A-Za-z0-9]{22})/i)
   if (m) return { id: m[1], platform: 'spotify', raw }
 
-  // 裸 22 位 ID 必须含字母，避免误判纯数字串
   if (/^(?=.*[A-Za-z])[A-Za-z0-9]{22}$/.test(raw)) {
     return { id: raw, platform: 'spotify', raw }
   }

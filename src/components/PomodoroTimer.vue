@@ -883,27 +883,22 @@ const refreshPlayerList = () => {
 
 const showImportFailureToast = (err) => {
   if (err === 'bili_unavailable') {
-    triggerSyncToastText('收藏夹读取失败', '请确认收藏夹已公开')
+    triggerSyncToastText('收藏夹无法访问', '请确认收藏夹已设为公开')
   } else if (err === 'not_found') {
-    triggerSyncToastText('歌单不存在或未公开', '')
-  } else if (err === 'meting_unavailable') {
-    triggerSyncToastText('音源暂不可用', '请稍后重试')
-  } else if (err === 'service_unavailable') {
-    triggerSyncToastText('导入服务暂不可用', '请稍后重试')
+    triggerSyncToastText('未找到该歌单', '请确认链接有效且已公开')
+  } else if (err === 'meting_unavailable' || err === 'service_unavailable') {
+    triggerSyncToastText('歌单暂时无法加载', '请稍后重试')
   } else {
-    triggerSyncToastText('未找到可播放的同名歌曲', '')
+    triggerSyncToastText('未找到可播放的歌曲', '')
   }
 }
 
 const showImportSuccessToast = (stats) => {
   if (!stats) return
-  if (stats.truncated && stats.rawTotal > stats.total) {
-    triggerSyncToastText(`已导入 ${stats.matched}/${stats.total} 首`, `原列表共 ${stats.rawTotal} 首，仅读取前 ${stats.total} 首`)
-  } else if (stats.truncated) {
-    triggerSyncToastText(`已导入 ${stats.matched}/${stats.total} 首`, `最多读取前 ${stats.total} 首`)
-  } else {
-    triggerSyncToastText(`已导入 ${stats.matched}/${stats.total} 首`, '')
-  }
+  triggerSyncToastText(
+    `已导入 ${stats.matched}/${stats.total} 首`,
+    stats.truncated ? `最多导入前 ${stats.total} 首` : ''
+  )
 }
 
 const applyPlaylist = async () => {
@@ -913,7 +908,7 @@ const applyPlaylist = async () => {
   const parsed = extractPlaylistId(raw)
   if (!parsed.id) {
     if (parsed.platform === 'bilibili') {
-      triggerSyncToastText('请粘贴收藏夹完整链接', '暂不支持 b23.tv 短链')
+      triggerSyncToastText('请粘贴收藏夹完整链接', '不支持 b23.tv 短链')
     } else {
       triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
     }
@@ -928,7 +923,7 @@ const applyPlaylist = async () => {
   const p = selectedPlatform.value
   const isImported = isImportPlatform(p)
 
-  const ok = await applyCustomPlaylist(p, id)
+  const ok = await applyCustomPlaylist(p, id, { syncTracks: isImported })
   if (ok === null) return
   if (!ok) {
     if (isImported) {
@@ -996,7 +991,7 @@ const removeCustomItem = (item) => {
 
 const shareCurrentSong = () => {
   if (isImportPlatform(platform.value)) {
-    triggerSyncToastText('导入歌单暂不支持分享', '')
+    triggerSyncToastText('该歌单暂不支持分享', '')
     return
   }
   const ap = getAPlayerInstance()
@@ -1042,7 +1037,7 @@ const findSongIndex = (list, songIndex, songName) => {
 const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, songIndex, name } = {}) => {
   if (!targetPlatform || !targetId || !Number.isFinite(songIndex)) return
   if (isImportPlatform(targetPlatform)) {
-    triggerSyncToastText('导入歌单暂不支持分享', '')
+    triggerSyncToastText('该歌单暂不支持分享', '')
     return
   }
   if (!PLATFORMS.some(p => p.value === targetPlatform)) {

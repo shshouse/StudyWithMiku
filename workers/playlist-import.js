@@ -15,6 +15,7 @@ const SPOTIFY_EMBED_TRACK_LIMIT = 100
 const IMPORT_EDGE_TTL_SECONDS = 600
 const MATCH_HIT_EDGE_TTL_SECONDS = 604800
 const MATCH_MISS_EDGE_TTL_SECONDS = 600
+const REFRESH_COOLDOWN_MS = 5000
 
 const IMPORT_PATHS = new Set([
   '/import/spotify',
@@ -101,7 +102,7 @@ export const parseSpotifyEmbed = (html) => {
         artist: String(item.subtitle || '').trim(),
         durationMs: Number(item.duration) || 0,
       }))
-    // Spotify Embed 页面在 __NEXT_DATA__ 中最多只下发前 100 首曲目
+    // Spotify Embed 的 __NEXT_DATA__ 不含总曲目数字段，且固定最多返回 100 首
     return {
       name,
       tracks,
@@ -240,7 +241,7 @@ export const scoreNeteaseCandidate = ({ title, artist, durationMs } = {}, song) 
 
 const getNeteasePlayabilityRank = (song) => {
   const st = song?.privilege?.st
-  // st === -200 在网易云协议中代表彻底无版权下架的灰歌，Meting 同样无法取流
+  // 网易云协议中 st === -200 为无版权下架灰歌（st === -1 仅为 VIP 曲目，仍可能播放）
   if (st === -200) return -1
 
   const fee = song?.fee
@@ -424,11 +425,12 @@ const buildEdgeCacheKey = (url, allowedParams) => {
   return new Request(canonical.toString(), { method: 'GET' })
 }
 
-const putEdgeCache = async (cache, ctx, cacheKey, data, ttlSeconds) => {
+const putEdgeCache = async (cache, ctx, cacheKey, data, ttlSeconds, nowMs = Date.now()) => {
   if (!cache || ttlSeconds <= 0) return
   const cacheable = jsonResponse(data, {
     headers: {
       'Cache-Control': `public, max-age=${ttlSeconds}`,
+      'X-Cached-At': String(nowMs),
     },
   })
   if (ctx && typeof ctx.waitUntil === 'function') {
@@ -436,6 +438,22 @@ const putEdgeCache = async (cache, ctx, cacheKey, data, ttlSeconds) => {
   } else {
     await cache.put(cacheKey, cacheable)
   }
+}
+
+const shouldUseEdgeHit = (hit, forceRefresh, nowMs) => {
+  if (!hit) return false
+  if (!forceRefresh) return true
+  const cachedAt = Number(hit.headers.get('X-Cached-At')) || 0
+  return cachedAt > 0 && nowMs - cachedAt < REFRESH_COOLDOWN_MS
+}
+
+const serveCachedResponse = (hit, origin, env, { noStore = false } = {}) => {
+  const res = withCors(hit, origin, env)
+  res.headers.delete('X-Cached-At')
+  if (noStore) {
+    res.headers.set('Cache-Control', 'no-store')
+  }
+  return res
 }
 
 const logImportError = (pathname, err) => {
@@ -450,6 +468,7 @@ const logImportError = (pathname, err) => {
 export const handlePlaylistImportRequest = async (request, env = {}, ctx = null, deps = {}) => {
   const fetchImpl = deps.fetchImpl || fetch
   const cache = 'cache' in deps ? deps.cache : globalThis.caches?.default
+  const nowFn = deps.now || Date.now
   const url = new URL(request.url)
   const origin = request.headers.get('Origin')
 
@@ -467,9 +486,12 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
     if (!SPOTIFY_ID_PATTERN.test(id)) {
       return jsonResponse({ error: 'bad_id' }, { status: 400, headers: cors })
     }
+    const forceRefresh = url.searchParams.get('refresh') === '1'
     const cacheKey = buildEdgeCacheKey(url, ['id'])
     const hit = cache ? await cache.match(cacheKey) : null
-    if (hit) return withCors(hit, origin, env)
+    if (shouldUseEdgeHit(hit, forceRefresh, nowFn())) {
+      return serveCachedResponse(hit, origin, env, { noStore: forceRefresh })
+    }
 
     try {
       const html = await fetchWithTimeout(
@@ -491,12 +513,14 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
         return jsonResponse({ error: 'parse_failed' }, { status: 502, headers: cors })
       }
       if (parsed.tracks.length > 0) {
-        await putEdgeCache(cache, ctx, cacheKey, parsed, IMPORT_EDGE_TTL_SECONDS)
+        await putEdgeCache(cache, ctx, cacheKey, parsed, IMPORT_EDGE_TTL_SECONDS, nowFn())
       }
       return jsonResponse(parsed, {
         headers: {
           ...cors,
-          'Cache-Control': parsed.tracks.length > 0 ? `public, max-age=${IMPORT_EDGE_TTL_SECONDS}` : 'no-store',
+          'Cache-Control': (!forceRefresh && parsed.tracks.length > 0)
+            ? `public, max-age=${IMPORT_EDGE_TTL_SECONDS}`
+            : 'no-store',
         },
       })
     } catch (err) {
@@ -512,13 +536,16 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
     if (!PLAYLIST_ID_PATTERN.test(id)) {
       return jsonResponse({ error: 'bad_id' }, { status: 400, headers: cors })
     }
+    const forceRefresh = url.searchParams.get('refresh') === '1'
     const pnRaw = Number.parseInt(url.searchParams.get('pn') || '1', 10)
     const pn = Number.isFinite(pnRaw) ? Math.min(Math.max(pnRaw, 1), 50) : 1
     url.searchParams.set('pn', String(pn))
 
     const cacheKey = buildEdgeCacheKey(url, ['id', 'pn'])
     const hit = cache ? await cache.match(cacheKey) : null
-    if (hit) return withCors(hit, origin, env)
+    if (shouldUseEdgeHit(hit, forceRefresh, nowFn())) {
+      return serveCachedResponse(hit, origin, env, { noStore: forceRefresh })
+    }
 
     try {
       const payload = await fetchWithTimeout(
@@ -573,12 +600,14 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
         tracks,
       }
       if (tracks.length > 0) {
-        await putEdgeCache(cache, ctx, cacheKey, body, IMPORT_EDGE_TTL_SECONDS)
+        await putEdgeCache(cache, ctx, cacheKey, body, IMPORT_EDGE_TTL_SECONDS, nowFn())
       }
       return jsonResponse(body, {
         headers: {
           ...cors,
-          'Cache-Control': tracks.length > 0 ? `public, max-age=${IMPORT_EDGE_TTL_SECONDS}` : 'no-store',
+          'Cache-Control': (!forceRefresh && tracks.length > 0)
+            ? `public, max-age=${IMPORT_EDGE_TTL_SECONDS}`
+            : 'no-store',
         },
       })
     } catch (err) {
@@ -608,7 +637,7 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
 
     const cacheKey = buildEdgeCacheKey(normalizedUrl, ['q', 'artist', 'duration', 'bvid'])
     const hit = cache ? await cache.match(cacheKey) : null
-    if (hit) return withCors(hit, origin, env)
+    if (hit) return serveCachedResponse(hit, origin, env)
 
     try {
       let match = null
@@ -643,7 +672,7 @@ export const handlePlaylistImportRequest = async (request, env = {}, ctx = null,
 
       const body = { match }
       const ttl = match ? MATCH_HIT_EDGE_TTL_SECONDS : MATCH_MISS_EDGE_TTL_SECONDS
-      await putEdgeCache(cache, ctx, cacheKey, body, ttl)
+      await putEdgeCache(cache, ctx, cacheKey, body, ttl, nowFn())
       return jsonResponse(body, {
         headers: {
           ...cors,

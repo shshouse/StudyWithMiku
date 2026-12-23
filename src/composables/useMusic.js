@@ -72,7 +72,7 @@ const invalidateActiveImportSession = () => {
 
 export const useMusic = () => {
 
-  const loadMetingSongs = async (targetPlatform, id, { refresh = false } = {}) => {
+  const loadMetingSongs = async (targetPlatform, id, { refresh = false, syncTracks = false } = {}) => {
     activeLoadController?.abort()
     const controller = new AbortController()
     activeLoadController = controller
@@ -91,6 +91,7 @@ export const useMusic = () => {
       } else if (isImportPlatform(targetPlatform)) {
         const result = await loadImportedPlaylist(targetPlatform, id, {
           refresh,
+          syncTracks,
           bitrate: bitrate.value,
           signal: controller.signal,
           onProgress: (done, total) => {
@@ -171,8 +172,8 @@ export const useMusic = () => {
     return loadMetingSongs(platform.value, playlistId.value)
   }
 
-  const applyCustomPlaylist = async (p, id) => {
-    const ok = await loadMetingSongs(p, id)
+  const applyCustomPlaylist = async (p, id, { syncTracks = false } = {}) => {
+    const ok = await loadMetingSongs(p, id, { syncTracks })
     if (ok === null) return null
     if (!ok) return false
     setPlatform(p)

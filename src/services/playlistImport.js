@@ -122,7 +122,7 @@ const getSessionSongs = (platform, id, bitrate = DEFAULT_BITRATE, now = Date.now
     if (!parsed || !Array.isArray(parsed.songs) || parsed.songs.length === 0) return null
     if (!parsed.templated) {
       const ts = Number(parsed.ts) || 0
-      // 非模板化音源多为带时效签名的 CDN 直链（通常 15~20 分钟失效）
+      // Meting 非重定向模式返回网易云 CDN 签名直链，约 15 分钟后签名失效
       if (!ts || now - ts > SIGNED_SONGS_TTL_MS) {
         sessionStorage.removeItem(key)
         return null
@@ -173,15 +173,22 @@ const classifyImportError = (err, platform) => {
   return 'service_unavailable'
 }
 
-export const readTracks = async (platform, id, onProgress, { signal, apiBase = WORKER_API_BASE, fetchImpl } = {}) => {
+export const readTracks = async (
+  platform,
+  id,
+  onProgress,
+  { signal, refreshTracks = false, apiBase = WORKER_API_BASE, fetchImpl } = {}
+) => {
   if (!apiBase) {
     return { name: '', tracks: [], rawTotal: 0, truncated: false, error: 'service_unavailable' }
   }
+  const refreshSuffix = refreshTracks ? '&refresh=1' : ''
+  const cacheMode = refreshTracks ? 'no-store' : undefined
 
   try {
     if (platform === 'spotify') {
-      const url = `${apiBase}/import/spotify?id=${encodeURIComponent(id)}`
-      const data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, fetchImpl })
+      const url = `${apiBase}/import/spotify?id=${encodeURIComponent(id)}${refreshSuffix}`
+      const data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, cache: cacheMode, fetchImpl })
       if (data?.error || !Array.isArray(data?.tracks)) {
         return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'service_unavailable' }
       }
@@ -207,10 +214,10 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
         if (signal?.aborted) {
           return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'aborted' }
         }
-        const url = `${apiBase}/import/bilibili?id=${encodeURIComponent(id)}&pn=${pn}`
+        const url = `${apiBase}/import/bilibili?id=${encodeURIComponent(id)}&pn=${pn}${refreshSuffix}`
         let data
         try {
-          data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, fetchImpl })
+          data = await fetchJsonWithTimeout(url, { timeoutMs: REQUEST_TIMEOUT_MS, signal, cache: cacheMode, fetchImpl })
         } catch (pageErr) {
           if (signal?.aborted || pageErr?.name === 'AbortError') {
             return { name: '', tracks: [], rawTotal: 0, truncated: false, partial: false, error: 'aborted' }
@@ -272,7 +279,57 @@ export const readTracks = async (platform, id, onProgress, { signal, apiBase = W
   return { name: '', tracks: [], rawTotal: 0, truncated: false, error: 'unsupported_platform' }
 }
 
-export const matchTracks = async (tracks, onProgress, { signal, apiBase = WORKER_API_BASE, fetchImpl } = {}) => {
+const createTrackReuseLookup = (prevItems) => {
+  if (!Array.isArray(prevItems) || prevItems.length === 0) return null
+  const byBvid = new Map()
+  const byTitleDuration = new Map()
+  const byTitleArtist = new Map()
+
+  for (const item of prevItems) {
+    if (!item || !item.neteaseId) continue
+    const title = String(item.title || '').trim()
+    const artist = String(item.artist || '').trim()
+    const bvid = String(item.bvid || '').trim()
+    const durationMs = Number(item.durationMs) || 0
+    if (bvid && !byBvid.has(bvid)) byBvid.set(bvid, item)
+    if (title && durationMs > 0) {
+      const tdKey = `${title}\0${artist}\0${durationMs}`
+      if (!byTitleDuration.has(tdKey)) byTitleDuration.set(tdKey, item)
+    }
+    if (title) {
+      const taKey = `${title}\0${artist}`
+      if (!byTitleArtist.has(taKey)) byTitleArtist.set(taKey, item)
+    }
+  }
+
+  return (track) => {
+    const bvid = String(track.bvid || '').trim()
+    if (bvid && byBvid.has(bvid)) return byBvid.get(bvid)
+    const q = String(track.query || track.title || '').trim()
+    const title = String(track.title || q).trim()
+    const artist = String(track.artistHint ?? track.artist ?? '').trim()
+    const durationMs = Number(track.durationMs) || 0
+    if (title && durationMs > 0) {
+      const hit = byTitleDuration.get(`${title}\0${artist}\0${durationMs}`)
+      if (hit) return hit
+    }
+    return title ? (byTitleArtist.get(`${title}\0${artist}`) || null) : null
+  }
+}
+
+const hasMatchedSequenceChanged = (prevItems, nextItems) => {
+  if (!Array.isArray(prevItems) || !Array.isArray(nextItems)) return true
+  const prevIds = prevItems.filter(x => x && x.neteaseId).map(x => String(x.neteaseId))
+  const nextIds = nextItems.filter(x => x && x.neteaseId).map(x => String(x.neteaseId))
+  if (prevIds.length !== nextIds.length) return true
+  return prevIds.some((id, idx) => id !== nextIds[idx])
+}
+
+export const matchTracks = async (
+  tracks,
+  onProgress,
+  { signal, reuseLookup = null, apiBase = WORKER_API_BASE, fetchImpl } = {}
+) => {
   const total = tracks.length
   let done = 0
   let failedCount = 0
@@ -284,6 +341,22 @@ export const matchTracks = async (tracks, onProgress, { signal, apiBase = WORKER
     const artist = String(track.artistHint ?? track.artist ?? '').trim()
     const duration = Number(track.durationMs) || 0
     const bvid = String(track.bvid || '').trim()
+
+    const reused = reuseLookup?.(track)
+    if (reused?.neteaseId) {
+      done++
+      if (!signal?.aborted) onProgress?.(done, total)
+      return {
+        title: String(track.title || q),
+        artist,
+        bvid,
+        durationMs: duration,
+        neteaseId: String(reused.neteaseId),
+        cover: String(reused.cover || ''),
+        matchedName: String(reused.matchedName || ''),
+        matchedArtist: String(reused.matchedArtist || ''),
+      }
+    }
 
     let match = null
     if ((q || bvid) && apiBase) {
@@ -318,6 +391,8 @@ export const matchTracks = async (tracks, onProgress, { signal, apiBase = WORKER
     return {
       title: String(track.title || q),
       artist,
+      bvid,
+      durationMs: duration,
       neteaseId: match?.id ? String(match.id) : null,
       cover: match?.cover ? String(match.cover) : '',
       matchedName: match?.name ? String(match.name) : '',
@@ -415,17 +490,21 @@ export const buildSongs = async (
 export const loadImportedPlaylist = async (
   platform,
   id,
-  { refresh = false, bitrate = DEFAULT_BITRATE, onProgress, signal, deps = {} } = {}
+  { refresh = false, syncTracks = false, bitrate = DEFAULT_BITRATE, onProgress, signal, deps = {} } = {}
 ) => {
   const nowFn = deps.now || Date.now
   const apiBase = 'apiBase' in deps ? deps.apiBase : WORKER_API_BASE
   const fetchImpl = deps.fetchImpl
   const fetchSongByIdImpl = deps.fetchSongByIdImpl || fetchSongById
 
-  let cached = refresh ? null : getCachedImport(platform, id, { now: nowFn() })
+  const prevCached = getCachedImport(platform, id, { now: nowFn() })
+  let cached = (refresh || syncTracks) ? null : prevCached
+  let bypassSessionSongs = Boolean(refresh)
+
   if (!cached) {
     const { name, tracks, rawTotal, truncated, partial, error } = await readTracks(platform, id, onProgress, {
       signal,
+      refreshTracks: Boolean(refresh || syncTracks),
       apiBase,
       fetchImpl,
     })
@@ -441,8 +520,13 @@ export const loadImportedPlaylist = async (
       }
     }
 
+    const reuseLookup = (!refresh && syncTracks && prevCached)
+      ? createTrackReuseLookup(prevCached.items)
+      : null
+
     const { items, failedCount, aborted } = await matchTracks(tracks, onProgress, {
       signal,
+      reuseLookup,
       apiBase,
       fetchImpl,
     })
@@ -478,7 +562,8 @@ export const loadImportedPlaylist = async (
       truncated: Boolean(truncated),
       partial: Boolean(partial || failedCount > 0),
     }
-    if (refresh) {
+    if (refresh || !prevCached || hasMatchedSequenceChanged(prevCached.items, items)) {
+      bypassSessionSongs = true
       clearSessionSongs(platform, id)
     }
     saveCachedImport(platform, id, cached, { now: nowFn() })
@@ -488,7 +573,7 @@ export const loadImportedPlaylist = async (
   const songs = matchedCount > 0
     ? await buildSongs(platform, id, cached.items, {
       bitrate,
-      refresh,
+      refresh: bypassSessionSongs,
       signal,
       fetchSongByIdImpl,
       now: nowFn(),

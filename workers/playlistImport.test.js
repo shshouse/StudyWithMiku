@@ -240,7 +240,6 @@ test('handlePlaylistImportRequest matches reversed "Song - Artist" Bilibili quer
     }), { status: 200 })
   }
 
-  // "Lemon - 米津玄師" parsed by cleanBiliTitle yields artistHint="Lemon", query="米津玄師"
   const url = 'https://worker.example/match/netease?q=%E7%B1%B3%E6%B4%A5%E7%8E%84%E5%B8%AB&artist=Lemon&duration=256000'
   const res1 = await handlePlaylistImportRequest(
     new Request(url, { headers: { Origin: ORIGIN } }),
@@ -253,7 +252,6 @@ test('handlePlaylistImportRequest matches reversed "Song - Artist" Bilibili quer
   assert.equal(body1.match?.id, '536622304')
   assert.equal(upstreamCalls, 1)
 
-  // Second request from another allowed origin hits normalized edge cache with 0 new upstream calls
   const res2 = await handlePlaylistImportRequest(
     new Request(url, { headers: { Origin: 'http://localhost:5173' } }),
     { ALLOWED_ORIGINS: 'http://localhost:5173' },
@@ -320,4 +318,55 @@ test('handlePlaylistImportRequest canonicalizes /match/netease cache key params 
     { cache, fetchImpl: async () => new Response(JSON.stringify({}), { status: 200 }) }
   )
   assert.equal(malformed.status, 502)
+})
+
+test('handlePlaylistImportRequest allows refresh=1 after cooldown to bypass and overwrite playlist edge cache', async () => {
+  const cache = createMemoryCache()
+  let clock = 1_700_000_000_000
+  let version = 1
+
+  const makeSpotifyHtml = (tracks) => {
+    const payload = { props: { pageProps: { state: { data: { entity: { name: '我的 #2 歌单', trackList: tracks } } } } } }
+    return `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(payload)}</script></body></html>`
+  }
+
+  let upstreamCalls = 0
+  const fetchImpl = async () => {
+    upstreamCalls++
+    const tracks = version === 1
+      ? [{ title: 'fill up', subtitle: 'Seren Azuma', duration: 268036 }]
+      : [
+          { title: 'fill up', subtitle: 'Seren Azuma', duration: 268036 },
+          { title: 'snowy morning', subtitle: "Snail's House", duration: 89348 },
+        ]
+    return new Response(makeSpotifyHtml(tracks), { status: 200 })
+  }
+
+  const baseReq = () => new Request('https://worker.example/import/spotify?id=676XV7gNciksY7Hdid8AQY', {
+    headers: { Origin: ORIGIN },
+  })
+  const refreshReq = () => new Request('https://worker.example/import/spotify?id=676XV7gNciksY7Hdid8AQY&refresh=1', {
+    headers: { Origin: ORIGIN },
+  })
+
+  const r1 = await handlePlaylistImportRequest(baseReq(), {}, null, { cache, fetchImpl, now: () => clock })
+  assert.equal((await r1.json()).tracks.length, 1)
+  assert.equal(upstreamCalls, 1)
+
+  version = 2
+  clock += 1000
+  const throttled = await handlePlaylistImportRequest(refreshReq(), {}, null, { cache, fetchImpl, now: () => clock })
+  assert.equal((await throttled.json()).tracks.length, 1)
+  assert.equal(upstreamCalls, 1)
+
+  clock += 5000
+  const refreshed = await handlePlaylistImportRequest(refreshReq(), {}, null, { cache, fetchImpl, now: () => clock })
+  assert.equal(refreshed.headers.get('Cache-Control'), 'no-store')
+  assert.equal(refreshed.headers.get('X-Cached-At'), null)
+  assert.equal((await refreshed.json()).tracks.length, 2)
+  assert.equal(upstreamCalls, 2)
+
+  const r2 = await handlePlaylistImportRequest(baseReq(), {}, null, { cache, fetchImpl, now: () => clock })
+  assert.equal((await r2.json()).tracks.length, 2)
+  assert.equal(upstreamCalls, 2)
 })

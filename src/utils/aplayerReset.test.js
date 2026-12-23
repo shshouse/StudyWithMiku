@@ -82,19 +82,16 @@ test('installAPlayerErrorGuard trips at threshold, resets budget after pause, an
   assert.equal(ap.paused, false)
   assert.equal(toasts.length, 2)
 
-  // 3rd consecutive failure trips circuit breaker
   ap.events.trigger('error')
   assert.equal(ap.paused, true)
   assert.equal(breakCount, 1)
   assert.equal(toasts[2], '歌曲连续加载失败，已暂停播放')
 
-  // Manual click on another failing song after pause gets a fresh retry budget instead of immediate re-trip
   ap.paused = false
   ap.events.trigger('error')
   assert.equal(ap.paused, false)
   assert.equal(toasts[3], '当前歌曲加载失败，正在尝试下一首…')
 
-  // Empty playlist error after list.clear() is ignored
   ap.list.clear()
   ap.events.trigger('error')
   assert.equal(toasts.length, 4)

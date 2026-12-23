@@ -259,3 +259,55 @@ test('failed refresh preserves existing working localStorage cache and Bilibili 
   assert.equal(partialBili.matched, 1)
   assert.equal(getCachedImport('bilibili', '1052622027')?.partial, true)
 })
+
+test('syncTracks fetches fresh track list with refresh=1 & no-store, reuses matched tracks, and rebuilds session songs when playlist grows', async (t) => {
+  installStorages(t)
+  let remoteTracks = [{ title: 'fill up', artist: 'Seren Azuma', durationMs: 268036 }]
+  const importUrls = []
+  const importCacheModes = []
+  const matchedQueries = []
+
+  const deps = {
+    apiBase: 'https://worker.example',
+    fetchImpl: async (url, init = {}) => {
+      if (url.includes('/import/spotify')) {
+        importUrls.push(url)
+        importCacheModes.push(init.cache || '')
+        return new Response(JSON.stringify({
+          name: '我的 #2 歌单',
+          tracks: remoteTracks,
+        }), { status: 200 })
+      }
+      const u = new URL(url)
+      const q = u.searchParams.get('q')
+      matchedQueries.push(q)
+      const id = q === 'fill up' ? '1892579771' : '526464293'
+      return new Response(JSON.stringify({
+        match: { id, name: q, artist: 'Artist', cover: '', score: 0.9 },
+      }), { status: 200 })
+    },
+    fetchSongByIdImpl: async (_server, id) => ({
+      name: `Song-${id}`,
+      artist: 'Artist',
+      url: `https://api.example.com/meting/?server=netease&type=url&id=${id}`,
+      cover: '',
+      lrc: '',
+    }),
+  }
+
+  const first = await loadImportedPlaylist('spotify', '676XV7gNciksY7Hdid8AQY', { syncTracks: true, deps })
+  assert.equal(first.songs.length, 1)
+  assert.deepEqual(matchedQueries, ['fill up'])
+
+  remoteTracks = [
+    { title: 'fill up', artist: 'Seren Azuma', durationMs: 268036 },
+    { title: 'snowy morning', artist: "Snail's House", durationMs: 89348 },
+  ]
+  const second = await loadImportedPlaylist('spotify', '676XV7gNciksY7Hdid8AQY', { syncTracks: true, deps })
+
+  assert.equal(importUrls.at(-1).includes('refresh=1'), true)
+  assert.equal(importCacheModes.at(-1), 'no-store')
+  assert.deepEqual(matchedQueries, ['fill up', 'snowy morning'])
+  assert.equal(second.songs.length, 2)
+  assert.equal(second.matched, 2)
+})
