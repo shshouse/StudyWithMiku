@@ -1,11 +1,7 @@
 /**
- * 从「同学粘贴的东西」里把歌单 ID 抠出来（2026-11-27）
+ * 从粘贴的分享链接或文本中提取歌单 ID，并按域名识别平台。
  *
- * 为什么需要：同学多半会把**整条分享链接**粘进「歌单ID」输入框，
- * 而接口只认纯数字（或 Spotify 22 位 ID），于是返回空 → 播放器一首首往下跳。
- * 这里在提交前统一清洗一遍，顺便根据域名把「平台」也自动选对。
- *
- * 支持的格式（实测过的）：
+ * 支持的格式：
  *   网易云   https://music.163.com/playlist?id=6957642654
  *            https://music.163.com/#/playlist?id=6957642654
  *            https://y.music.163.com/m/playlist?id=6957642654&userid=xxx
@@ -31,7 +27,6 @@ const PLATFORM_HOSTS = [
   { platform: 'bilibili', test: /(^|\.)(bilibili\.com|b23\.tv)$/i },
 ]
 
-/** 从域名判断平台；判断不出来就返回 ''（保持用户自己选的） */
 const detectPlatform = (text) => {
   const m = String(text || '').match(/https?:\/\/([^/\s?#]+)/i)
   if (!m) return ''
@@ -40,31 +35,25 @@ const detectPlatform = (text) => {
   return hit ? hit.platform : ''
 }
 
-/** 纯数字就直接用；太长/太短都不像歌单 ID */
 const isPlainId = (value) => /^\d{5,20}$/.test(value)
 
-/**
- * @returns {{ id: string, platform: string, raw: string }}
- *   id 为空字符串表示「没找到」
- */
 export const extractPlaylistId = (input) => {
   const raw = String(input || '').trim()
   if (!raw) return { id: '', platform: '', raw }
 
-  // 0a) Spotify 链接 / URI / 裸 22 位 ID
   let m = raw.match(/open\.spotify\.com\/(?:intl-[a-z-]+\/)?playlist\/([A-Za-z0-9]{22})/i)
   if (m) return { id: m[1], platform: 'spotify', raw }
 
   m = raw.match(/spotify:playlist:([A-Za-z0-9]{22})/i)
   if (m) return { id: m[1], platform: 'spotify', raw }
 
+  // 裸 22 位 ID 必须至少含一个字母，避免与 5~20 位纯数字歌单 ID 混淆
   if (/^(?=.*[A-Za-z])[A-Za-z0-9]{22}$/.test(raw)) {
     return { id: raw, platform: 'spotify', raw }
   }
 
   const platform = detectPlatform(raw)
 
-  // 0b) B站收藏夹链接 / ml 编号（b23.tv 短链暂不支持）
   if (platform === 'bilibili' || /^ml\d{1,20}$/i.test(raw)) {
     if (/https?:\/\/(?:www\.)?b23\.tv\//i.test(raw)) {
       return { id: '', platform: 'bilibili', raw }
@@ -77,22 +66,17 @@ export const extractPlaylistId = (input) => {
     if (platform === 'bilibili') return { id: '', platform: 'bilibili', raw }
   }
 
-  // 1) 本来就是纯数字
   if (isPlainId(raw)) return { id: raw, platform: '', raw }
 
-  // 2) ?id=123 / &id=123 （网易云、QQ 分享链接最常见）
   m = raw.match(/[?&#]id=(\d{5,20})/i)
   if (m) return { id: m[1], platform, raw }
 
-  // 3) QQ 音乐新版路径 /playlist/123456
   m = raw.match(/\/playlist\/(\d{5,20})/i)
   if (m) return { id: m[1], platform, raw }
 
-  // 4) QQ 音乐老接口 disstid=123456
   m = raw.match(/[?&#]disstid=(\d{5,20})/i)
   if (m) return { id: m[1], platform, raw }
 
-  // 5) 兜底：取最后一个较长的数字串（分享文本里通常只有歌单 ID 这么长）
   const all = raw.match(/\d{6,20}/g)
   if (all && all.length) return { id: all[all.length - 1], platform, raw }
 

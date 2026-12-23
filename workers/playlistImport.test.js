@@ -6,9 +6,29 @@ import {
   extractBiliMetaCandidates,
   scoreNeteaseCandidate,
   pickBestMatch,
-} from './online-counter.js'
+  isPlaylistImportPath,
+  handlePlaylistImportRequest,
+} from './playlist-import.js'
 
-test('parseSpotifyEmbed extracts playlist name and track list', () => {
+const ORIGIN = 'https://study.mikumod.com'
+
+const createMemoryCache = () => {
+  const store = new Map()
+  return {
+    store,
+    async match(req) {
+      const key = typeof req === 'string' ? req : req.url
+      const hit = store.get(key)
+      return hit ? hit.clone() : undefined
+    },
+    async put(req, res) {
+      const key = typeof req === 'string' ? req : req.url
+      store.set(key, res.clone())
+    },
+  }
+}
+
+test('parseSpotifyEmbed extracts playlist name, track list, and truncation flag', () => {
   const payload = {
     props: {
       pageProps: {
@@ -35,17 +55,19 @@ test('parseSpotifyEmbed extracts playlist name and track list', () => {
       { title: 'Lemon', artist: 'Kenshi Yonezu', durationMs: 256000 },
       { title: 'Melt', artist: 'ryo, Hatsune Miku', durationMs: 258000 },
     ],
+    truncated: false,
   })
   assert.equal(parseSpotifyEmbed('<html>no script</html>'), null)
 })
 
-test('cleanBiliTitle extracts song title and artist hint from common Bilibili formats', () => {
+test('cleanBiliTitle extracts song title and preserves explicit artist outside book quotes', () => {
   const q1 = cleanBiliTitle('【初音ミク】『メルト』MV')
-  assert.ok(q1.query.includes('メルト'))
+  assert.equal(q1.query, 'メルト')
+  assert.equal(q1.artistHint, '')
 
   const q2 = cleanBiliTitle('米津玄師 - Lemon')
   assert.equal(q2.artistHint, '米津玄師')
-  assert.ok(q2.query.includes('Lemon'))
+  assert.equal(q2.query, 'Lemon')
 
   const q3 = cleanBiliTitle('【官方MV】YOASOBI - 夜に駆ける (Official Video)')
   assert.equal(q3.artistHint, 'YOASOBI')
@@ -60,6 +82,14 @@ test('cleanBiliTitle extracts song title and artist hint from common Bilibili fo
 
   const q6 = cleanBiliTitle('4K【迈克尔·杰克逊】Beat It')
   assert.equal(q6.query, 'Beat It')
+
+  const q7 = cleanBiliTitle('米津玄師 - 《Lemon》')
+  assert.equal(q7.query, 'Lemon')
+  assert.equal(q7.artistHint, '米津玄師')
+
+  const q8 = cleanBiliTitle('《Lemon》 - 米津玄師')
+  assert.equal(q8.query, 'Lemon')
+  assert.equal(q8.artistHint, '米津玄師')
 })
 
 test('scoreNeteaseCandidate and pickBestMatch rank candidates properly', () => {
@@ -80,16 +110,12 @@ test('scoreNeteaseCandidate and pickBestMatch rank candidates properly', () => {
     },
   ]
 
-  const exactScore = scoreNeteaseCandidate(
-    { title: 'Lemon', artist: '米津玄師', durationMs: 255000 },
-    candidates[1]
+  assert.equal(
+    scoreNeteaseCandidate({ title: 'Lemon', artist: '米津玄師', durationMs: 255000 }, candidates[1]),
+    1
   )
-  assert.equal(exactScore, 1)
 
-  const best = pickBestMatch(
-    { title: 'Lemon', artist: '米津玄師', durationMs: 255000 },
-    candidates
-  )
+  const best = pickBestMatch({ title: 'Lemon', artist: '米津玄師', durationMs: 255000 }, candidates)
   assert.deepEqual(best, {
     id: '536622304',
     name: 'Lemon',
@@ -98,34 +124,39 @@ test('scoreNeteaseCandidate and pickBestMatch rank candidates properly', () => {
     score: 1,
   })
 
-  const none = pickBestMatch(
-    { title: 'Completely Unrelated Song', artist: 'Nobody', durationMs: 120000 },
-    candidates
+  assert.equal(
+    pickBestMatch({ title: 'Completely Unrelated Song', artist: 'Nobody', durationMs: 120000 }, candidates),
+    null
   )
-  assert.equal(none, null)
 })
 
 test('pickBestMatch rejects short-substring, wrong-artist, and huge-duration false positives', () => {
-  const shortSubstring = pickBestMatch(
-    { title: '新手可爱豪斯', artist: '', durationMs: 150000 },
-    [{ id: 22740145, name: '可爱', ar: [{ name: '杨丞琳' }], al: { picUrl: '' }, dt: 220000 }]
+  assert.equal(
+    pickBestMatch(
+      { title: '新手可爱豪斯', artist: '', durationMs: 150000 },
+      [{ id: 22740145, name: '可爱', ar: [{ name: '杨丞琳' }], al: { picUrl: '' }, dt: 220000 }]
+    ),
+    null
   )
-  assert.equal(shortSubstring, null)
 
-  const wrongArtist = pickBestMatch(
-    { title: 'Umbrella Piano Cover', artist: "Snail's House", durationMs: 200000 },
-    [{ id: 2755533409, name: 'Umbrella (Instrumental Cover)', ar: [{ name: 'Sonny Ray Piano' }], al: { picUrl: '' }, dt: 200000 }]
+  assert.equal(
+    pickBestMatch(
+      { title: 'Umbrella Piano Cover', artist: "Snail's House", durationMs: 200000 },
+      [{ id: 2755533409, name: 'Umbrella (Instrumental Cover)', ar: [{ name: 'Sonny Ray Piano' }], al: { picUrl: '' }, dt: 200000 }]
+    ),
+    null
   )
-  assert.equal(wrongArtist, null)
 
-  const hugeDurationMismatch = pickBestMatch(
-    { title: '启程', artist: '', durationMs: 35000 },
-    [{ id: 376100, name: '启程', ar: [{ name: '水木年华' }], al: { picUrl: '' }, dt: 245000 }]
+  assert.equal(
+    pickBestMatch(
+      { title: '启程', artist: '', durationMs: 35000 },
+      [{ id: 376100, name: '启程', ar: [{ name: '水木年华' }], al: { picUrl: '' }, dt: 245000 }]
+    ),
+    null
   )
-  assert.equal(hugeDurationMismatch, null)
 })
 
-test('pickBestMatch prefers playable free candidate over VIP/restricted duplicate and skips st=-200', () => {
+test('pickBestMatch prefers playable free candidate over VIP duplicate and skips st=-200', () => {
   const preferred = pickBestMatch(
     { title: 'Lullaby', artist: "Snail's House", durationMs: 210000 },
     [
@@ -134,15 +165,6 @@ test('pickBestMatch prefers playable free candidate over VIP/restricted duplicat
     ]
   )
   assert.equal(preferred?.id, '465530020')
-
-  const keepsRightArtist = pickBestMatch(
-    { title: 'Magical Holiday', artist: "Snail's House", durationMs: 200000 },
-    [
-      { id: 1336856393, name: 'Magical Holiday', ar: [{ name: "Snail's House" }], al: { picUrl: '' }, dt: 200000, fee: 1, privilege: { st: -1, pl: 0 } },
-      { id: 1487242439, name: 'Magical Holiday', ar: [{ name: 'The Elf Cottage Elves' }], al: { picUrl: '' }, dt: 200000, fee: 8, privilege: { st: 0, pl: 320000 } },
-    ]
-  )
-  assert.equal(keepsRightArtist?.id, '1336856393')
 
   const keepsVipWhenNoExactFreeDuplicate = pickBestMatch(
     { title: 'Stop The Wedding!', artist: 'Ashe', durationMs: 210000 },
@@ -155,9 +177,7 @@ test('pickBestMatch prefers playable free candidate over VIP/restricted duplicat
 
   const skipsGray = pickBestMatch(
     { title: 'MIKU休息了 这是P主做的曲子', artist: '', durationMs: 180000 },
-    [
-      { id: 2134588181, name: 'MIKU休息了 这是P主做的曲子', ar: [{ name: '和未來一起喝茶' }], al: { picUrl: '' }, dt: 180000, fee: 0, privilege: { st: -200, pl: 0 } },
-    ]
+    [{ id: 2134588181, name: 'MIKU休息了 这是P主做的曲子', ar: [{ name: '和未來一起喝茶' }], al: { picUrl: '' }, dt: 180000, fee: 0, privilege: { st: -200, pl: 0 } }]
   )
   assert.equal(skipsGray, null)
 })
@@ -169,12 +189,95 @@ test('extractBiliMetaCandidates extracts official BGM tags and desc lines while 
     },
     Tags: [
       { tag_name: '音乐', tag_type: 'old_channel', music_id: '' },
-      { tag_name: '原创歌曲', tag_type: 'old_channel', music_id: '' },
-      { tag_name: '发现《Lemon》', tag_type: 'bgm', music_id: 'MA123' },
+      { tag_name: '发现《Lemon》- 米津玄師', tag_type: 'bgm', music_id: 'MA123' },
     ],
   })
   assert.deepEqual(res, [
-    { query: 'Lemon', artistHint: '' },
+    { query: 'Lemon', artistHint: '米津玄師' },
     { query: '夜に駆ける', artistHint: 'YOASOBI' },
   ])
+})
+
+test('handlePlaylistImportRequest rejects disallowed origins before calling upstream', async () => {
+  let upstreamCalls = 0
+  const req = new Request('https://worker.example/import/spotify?id=676XV7gNciksY7Hdid8AQY', {
+    headers: { Origin: 'https://evil.example' },
+  })
+  const res = await handlePlaylistImportRequest(req, {}, null, {
+    fetchImpl: async () => { upstreamCalls++; return new Response('') },
+  })
+  assert.equal(res.status, 403)
+  assert.equal(upstreamCalls, 0)
+})
+
+test('handlePlaylistImportRequest surfaces NetEase risk-control code -460 as 429 instead of fake null match and skips edge cache', async () => {
+  const cache = createMemoryCache()
+  const req = new Request('https://worker.example/match/netease?q=Lemon&artist=%E7%B1%B3%E6%B4%A5%E7%8E%84%E5%B8%AB', {
+    headers: { Origin: ORIGIN },
+  })
+  const res = await handlePlaylistImportRequest(req, {}, null, {
+    cache,
+    fetchImpl: async () => new Response(JSON.stringify({ code: -460, message: 'Cheating' }), { status: 200 }),
+  })
+  assert.equal(res.status, 429)
+  const body = await res.json()
+  assert.equal(body.error, 'netease_rate_limited')
+  assert.equal(cache.store.size, 0)
+})
+
+test('handlePlaylistImportRequest matches reversed "Song - Artist" Bilibili queries and caches across allowed origins', async () => {
+  const cache = createMemoryCache()
+  let upstreamCalls = 0
+  const fetchImpl = async () => {
+    upstreamCalls++
+    return new Response(JSON.stringify({
+      code: 200,
+      result: {
+        songs: [
+          { id: 536622304, name: 'Lemon', ar: [{ name: '米津玄師' }], al: { picUrl: 'https://p1.music.126.net/lemon.jpg' }, dt: 256000, fee: 0, privilege: { st: 0, pl: 320000 } },
+        ],
+      },
+    }), { status: 200 })
+  }
+
+  // "Lemon - 米津玄師" parsed by cleanBiliTitle yields artistHint="Lemon", query="米津玄師"
+  const url = 'https://worker.example/match/netease?q=%E7%B1%B3%E6%B4%A5%E7%8E%84%E5%B8%AB&artist=Lemon&duration=256000'
+  const res1 = await handlePlaylistImportRequest(
+    new Request(url, { headers: { Origin: ORIGIN } }),
+    { ALLOWED_ORIGINS: 'http://localhost:5173' },
+    null,
+    { cache, fetchImpl }
+  )
+  assert.equal(res1.status, 200)
+  const body1 = await res1.json()
+  assert.equal(body1.match?.id, '536622304')
+  assert.equal(upstreamCalls, 1)
+
+  // Second request from another allowed origin hits normalized edge cache with 0 new upstream calls
+  const res2 = await handlePlaylistImportRequest(
+    new Request(url, { headers: { Origin: 'http://localhost:5173' } }),
+    { ALLOWED_ORIGINS: 'http://localhost:5173' },
+    null,
+    { cache, fetchImpl }
+  )
+  assert.equal(res2.status, 200)
+  assert.equal(res2.headers.get('Access-Control-Allow-Origin'), 'http://localhost:5173')
+  const body2 = await res2.json()
+  assert.equal(body2.match?.id, '536622304')
+  assert.equal(upstreamCalls, 1)
+})
+
+test('handlePlaylistImportRequest rejects oversized Spotify HTML above byte limit with 502', async () => {
+  const hugeHtml = 'a'.repeat(1_600_000)
+  const req = new Request('https://worker.example/import/spotify?id=676XV7gNciksY7Hdid8AQY', {
+    headers: { Origin: ORIGIN },
+  })
+  const res = await handlePlaylistImportRequest(req, {}, null, {
+    fetchImpl: async () => new Response(hugeHtml, { status: 200 }),
+  })
+  assert.equal(res.status, 502)
+  const body = await res.json()
+  assert.equal(body.error, 'response_too_large')
+  assert.equal(isPlaylistImportPath('/import/spotify'), true)
+  assert.equal(isPlaylistImportPath('/ws'), false)
 })

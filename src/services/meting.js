@@ -2,6 +2,7 @@ const DEFAULT_PLAYLIST_ID = '17543418420'
 const DEFAULT_BITRATE = '2000'
 const REQUEST_TIMEOUT_MS = 6000
 import { songNameMap } from '../data/songNameMap.js'
+import { WORKER_API_BASE, fetchJsonWithTimeout } from '../utils/workerApi.js'
 
 export { DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE }
 
@@ -57,18 +58,17 @@ export const createMetingClient = (apiBases) => {
 
   const getActiveApi = () => apiBases[activeIndex] || ''
 
-  const requestPlaylist = async (apiBase, server, id, bitrate) => {
-    const response = await fetch(buildPlaylistUrl(apiBase, server, id, bitrate), {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const requestPlaylist = async (apiBase, server, id, bitrate, signal) => {
+    const data = await fetchJsonWithTimeout(buildPlaylistUrl(apiBase, server, id, bitrate), {
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      signal,
     })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = await response.json()
     if (!Array.isArray(data)) throw new Error('响应不是歌曲数组')
     if (data.length === 0) throw new Error('歌单为空')
     return data
   }
 
-  const fetchPlaylist = async (server = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE) => {
+  const fetchPlaylist = async (server = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE, { signal } = {}) => {
     if (apiBases.length === 0) {
       console.error('Meting API 未配置')
       return []
@@ -76,13 +76,15 @@ export const createMetingClient = (apiBases) => {
 
     let lastError = null
     for (let offset = 0; offset < apiBases.length; offset++) {
+      if (signal?.aborted) return []
       const index = (activeIndex + offset) % apiBases.length
       const apiBase = apiBases[index]
       try {
-        const data = await requestPlaylist(apiBase, server, id, bitrate)
+        const data = await requestPlaylist(apiBase, server, id, bitrate, signal)
         activeIndex = index
         return normalizeSongs(data, id)
       } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') return []
         lastError = error
         console.warn('Meting API 请求失败', apiBase, error)
       }
@@ -91,27 +93,28 @@ export const createMetingClient = (apiBases) => {
     return []
   }
 
-  const requestSong = async (apiBase, server, id, bitrate) => {
-    const response = await fetch(buildSongUrl(apiBase, server, id, bitrate), {
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  const requestSong = async (apiBase, server, id, bitrate, signal) => {
+    const data = await fetchJsonWithTimeout(buildSongUrl(apiBase, server, id, bitrate), {
+      timeoutMs: REQUEST_TIMEOUT_MS,
+      signal,
     })
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = await response.json()
     if (!Array.isArray(data) || data.length === 0) throw new Error('歌曲为空')
     return data
   }
 
-  const fetchSong = async (server = 'netease', id, bitrate = DEFAULT_BITRATE) => {
+  const fetchSong = async (server = 'netease', id, bitrate = DEFAULT_BITRATE, { signal } = {}) => {
     if (apiBases.length === 0 || !id) return null
     for (let offset = 0; offset < apiBases.length; offset++) {
+      if (signal?.aborted) return null
       const index = (activeIndex + offset) % apiBases.length
       const apiBase = apiBases[index]
       try {
-        const data = await requestSong(apiBase, server, id, bitrate)
+        const data = await requestSong(apiBase, server, id, bitrate, signal)
         activeIndex = index
         const normalized = normalizeSongs(data, '')
         return normalized[0] || null
       } catch (error) {
+        if (signal?.aborted || error?.name === 'AbortError') return null
         console.warn('Meting 单曲请求失败', apiBase, id, error)
       }
     }
@@ -138,22 +141,16 @@ export const saveConfig = (platform, id) => {
   localStorage.setItem('music_platform', platform)
   localStorage.setItem('music_id', id)
 }
-export const PLAYLIST_NAME_API = String(env.VITE_WS_URL || '')
-  .replace(/^ws/, 'http')
-  .replace(/\/ws\/?$/, '')
-
 const getPlaylistNameUrl = (platform, id) => {
-  if (!PLAYLIST_NAME_API || !platform || !id) return ''
-  return `${PLAYLIST_NAME_API}/playlist-name?platform=${encodeURIComponent(platform)}&id=${encodeURIComponent(id)}`
+  if (!WORKER_API_BASE || !platform || !id) return ''
+  return `${WORKER_API_BASE}/playlist-name?platform=${encodeURIComponent(platform)}&id=${encodeURIComponent(id)}`
 }
 
 export const fetchPlaylistName = async (platform, id) => {
   const url = getPlaylistNameUrl(platform, id)
   if (!url) return ''
   try {
-    const response = await fetch(url, { signal: AbortSignal.timeout(4000) })
-    if (!response.ok) return ''
-    const data = await response.json()
+    const data = await fetchJsonWithTimeout(url, { timeoutMs: 4000 })
     return typeof data?.name === 'string' ? data.name.trim() : ''
   } catch {
     return ''
