@@ -1,15 +1,10 @@
 import { ref, computed } from 'vue'
-import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans } from './studyStorage.js'
+import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans, formatLocalDate } from '../utils/studyStorage.js'
 
 const CALENDAR_KEY = 'study_calendar'
 const DAILY_LOG_KEY = 'study_daily_log'
 
-const formatDate = (date) => {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
-}
+const formatDate = (date) => formatLocalDate(date)
 
 const getToday = () => formatDate(new Date())
 

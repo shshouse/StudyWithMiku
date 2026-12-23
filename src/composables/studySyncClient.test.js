@@ -2,26 +2,54 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ref } from 'vue'
 import { createStudySyncClient } from './studySyncClient.js'
+import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
 
 const copy = value => JSON.parse(JSON.stringify(value))
 const memory = () => {
   const values = new Map()
-  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value) }
+  return {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+    values,
+  }
 }
 const stats = time => ({ totalStudyTime: time, totalPomodoros: 0, todayStudyTime: time, todayPomodoros: 0, lastDate: '2026-11-08' })
 const data = time => ({ stats: stats(time), todos: [], settings: {}, revision: 1 })
 const calendar = time => ({ dailyLog: { '2026-11-08': { studyTime: time, pomodoros: 0 } }, plans: {} })
 const authFor = () => ({ userId: ref('u'), isLoggedIn: ref(true), getAuthHeaders: () => ({}), markSessionExpired() {} })
 const response = (status, snapshot) => ({ status, ok: status >= 200 && status < 300, json: async () => ({ data: copy(snapshot) }) })
+const applyCalendarPatch = (current, patch) => {
+  const dailyLog = copy(current.dailyLog || {})
+  const plans = copy(current.plans || {})
+  for (const [date, log] of Object.entries(patch.dailyLog || {})) {
+    if ((log.studyTime || 0) > 0 || (log.pomodoros || 0) > 0) dailyLog[date] = copy(log)
+    else delete dailyLog[date]
+  }
+  for (const [date, list] of Object.entries(patch.plans || {})) {
+    if (Array.isArray(list) && list.length > 0) plans[date] = copy(list)
+    else delete plans[date]
+  }
+  for (const date of patch.deleteDates || []) {
+    delete dailyLog[date]
+    delete plans[date]
+  }
+  return { dailyLog, plans }
+}
 const server = (time = 120) => {
-  const remote = { data: data(time), calendar: calendar(time), writes: [] }
-  remote.request = async (url, options) => {
+  const remote = { data: data(time), calendar: calendar(time), reads: [], writes: [] }
+  remote.request = async (url, options = {}) => {
     const kind = url.endsWith('/calendar') ? 'calendar' : 'data'
-    if (options.method !== 'PUT') return response(200, remote[kind])
+    if (options.method !== 'PUT') {
+      remote.reads.push(kind)
+      return response(200, remote[kind])
+    }
     const body = JSON.parse(options.body)
     if (kind === 'data' && body.expectedRevision !== remote.data.revision) return response(409, remote.data)
     remote.writes.push({ kind, body })
-    remote[kind] = kind === 'data' ? { stats: body.stats, todos: body.todos, settings: body.settings, revision: remote.data.revision + 1 } : body
+    remote[kind] = kind === 'data'
+      ? { stats: body.stats, todos: body.todos, settings: body.settings, revision: remote.data.revision + 1 }
+      : applyCalendarPatch(remote.calendar, body)
     return response(200, remote[kind])
   }
   return remote
@@ -67,18 +95,33 @@ test('multiple revision conflicts preserve all increments without dropping retry
   assert.equal(remote.data.stats.totalStudyTime, 240)
 })
 
-test('settings-only accounts download remote settings and upload local changes and countdown deletion', async () => {
+test('settings-only accounts preserve remote settings against local defaults on first login and upload later changes', async () => {
   const remote = server(0), storage = memory()
-  remote.data.settings = { focusDuration: 45, countdowns: [{ id: 'one', title: 'exam', date: '2027-01-01' }] }
+  remote.data.settings = { focusDuration: 45, timerMode: 'countdown', countdowns: [{ id: 'one', title: 'exam', date: '2027-01-01' }] }
   const c = client(remote, storage)
-  const first = await login(c, 0)
+  const defaultsWithCountdowns = { ...getDefaultPomodoroSettings(), countdowns: [] }
+  const first = await login(c, 0, defaultsWithCountdowns)
   assert.equal(first.applyRemote.settings.focusDuration, 45)
-  const changed = await login(client(remote, storage), 0, { focusDuration: 50, countdowns: [] })
-  assert.equal(changed.applyRemote.settings.focusDuration, 50)
+  assert.equal(first.applyRemote.settings.timerMode, 'countdown')
+  assert.equal(remote.writes.length, 0)
+  assert.equal(c.syncStatus.value, 'done')
+  const changed = await login(client(remote, storage), 0, { ...getDefaultPomodoroSettings(), focusDuration: 25, countdowns: [] })
+  assert.equal(changed.applyRemote.settings.focusDuration, 25)
   assert.deepEqual(remote.data.settings.countdowns, [])
 })
 
-test('calendar offline baseline persists, repeat saves stay 300 and normal autosync preserves later remote work', async () => {
+test('first login uploads non-default guest settings without overwriting custom remote fields', async () => {
+  const remote = server(0), storage = memory()
+  remote.data.settings = { focusDuration: 45, breakDuration: 5 }
+  const guestSettings = { ...getDefaultPomodoroSettings(), focusDuration: 25, breakDuration: 15 }
+  const result = await login(client(remote, storage), 0, guestSettings)
+  assert.equal(result.applyRemote.settings.focusDuration, 45)
+  assert.equal(result.applyRemote.settings.breakDuration, 15)
+  assert.equal(remote.data.settings.focusDuration, 45)
+  assert.equal(remote.data.settings.breakDuration, 15)
+})
+
+test('calendar offline baseline persists, repeat saves stay 300 and changed autosync preserves later remote work', async () => {
   const remote = server(), storageA = memory(), storageB = memory()
   await client(remote, storageA).fetchCalendar()
   await client(remote, storageB).fetchCalendar()
@@ -88,9 +131,60 @@ test('calendar offline baseline persists, repeat saves stay 300 and normal autos
   assert.equal(localB.dailyLog['2026-11-08'].studyTime, 300)
   localB = await b.syncCalendar(localB)
   assert.equal(localB.dailyLog['2026-11-08'].studyTime, 300)
+  localA.dailyLog['2026-11-08'].studyTime += 10
   localA = await a.pushCalendar(localA.dailyLog, localA.plans)
-  assert.equal(localA.dailyLog['2026-11-08'].studyTime, 300)
-  assert.equal(remote.calendar.dailyLog['2026-11-08'].studyTime, 300)
+  assert.equal(localA.dailyLog['2026-11-08'].studyTime, 310)
+  assert.equal(remote.calendar.dailyLog['2026-11-08'].studyTime, 310)
+})
+
+test('pushCalendar skips network when unchanged and sends incremental diff with deleteDates when changed', async () => {
+  const remote = server(0), storage = memory()
+  remote.calendar = {
+    dailyLog: {
+      '2026-11-07': { studyTime: 600, pomodoros: 1 },
+      '2026-11-08': { studyTime: 120, pomodoros: 0 },
+    },
+    plans: {
+      '2026-11-09': [{ id: 'p1', text: 'English', done: false }],
+    },
+  }
+  const c = client(remote, storage)
+  const initial = await c.syncCalendar(copy(remote.calendar))
+  assert.equal(remote.reads.filter(k => k === 'calendar').length, 1)
+  assert.equal(remote.writes.length, 0)
+
+  remote.reads.length = 0
+  await c.pushCalendar(initial.dailyLog, initial.plans)
+  assert.equal(remote.reads.length, 0)
+  assert.equal(remote.writes.length, 0)
+
+  const updatedLog = {
+    ...copy(initial.dailyLog),
+    '2026-11-08': { studyTime: 180, pomodoros: 1 },
+  }
+  const afterEdit = await c.pushCalendar(updatedLog, {})
+  assert.equal(remote.reads.filter(k => k === 'calendar').length, 1)
+  assert.equal(remote.writes.length, 1)
+  assert.deepEqual(remote.writes[0].body, {
+    dailyLog: { '2026-11-08': { studyTime: 180, pomodoros: 1 } },
+    plans: { '2026-11-08': [] },
+    deleteDates: ['2026-11-09'],
+  })
+  assert.equal(Object.hasOwn(afterEdit.plans, '2026-11-09'), false)
+})
+
+test('quota failure during baseline acknowledge evicts stale baseline to prevent double-counting on reload', async () => {
+  const remote = server(120), storage = memory()
+  const c = client(remote, storage)
+  await login(c, 120)
+  storage.setItem = () => { throw new Error('QuotaExceededError') }
+  assert.equal(await c.pushData(stats(180), [], {}), true)
+  assert.equal(remote.data.stats.totalStudyTime, 180)
+
+  const reloaded = client(remote, storage)
+  const afterReload = await login(reloaded, 180)
+  assert.equal(afterReload.applyRemote.stats.totalStudyTime, 180)
+  assert.equal(remote.data.stats.totalStudyTime, 180)
 })
 
 test('failed fetch does not advance durable baseline or perform writes', async () => {

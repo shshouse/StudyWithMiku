@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { effectScope } from 'vue'
 import { useCalendar } from './useCalendar.js'
 import { useCountdown, getCountdownDays } from './useCountdown.js'
-import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans } from './studyStorage.js'
+import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans, formatLocalDate, normalizeStudyDate } from '../utils/studyStorage.js'
 
 test('calendar navigation moves exactly one month from month-end and across years', () => {
   const c = useCalendar()

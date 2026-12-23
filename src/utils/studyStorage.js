@@ -1,4 +1,3 @@
-// Storage can be unavailable (privacy mode, quota, or a denied getter).
 export const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 export function readStoredJson(key, fallback, validate = () => true, storage = undefined) {
@@ -19,13 +18,36 @@ export function writeStoredJson(key, value, storage = undefined) {
   } catch { return false }
 }
 
-const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+export function removeStoredItem(key, storage = undefined) {
+  try {
+    const target = storage ?? globalThis.localStorage
+    if (!target || typeof target.removeItem !== 'function') return false
+    target.removeItem(key)
+    return true
+  } catch { return false }
+}
+
+const pad2 = value => String(value).padStart(2, '0')
+
+export const formatLocalDate = (date = new Date()) =>
+  `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+
 export const isDateKey = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const [year, month, day] = value.split('-').map(Number)
   const date = new Date(year, month - 1, day)
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
 }
+
+export const normalizeStudyDate = value => {
+  if (typeof value !== 'string' || !value) return ''
+  if (isDateKey(value)) return value
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return ''
+  const parsed = new Date(value)
+  return Number.isNaN(parsed.getTime()) ? '' : formatLocalDate(parsed)
+}
+
+const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
 
 export function sanitizeDailyLog(value) {
   if (!isRecord(value)) return {}

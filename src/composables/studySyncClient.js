@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { deepEqual, mergeStudyData, mergeCalendarData } from './studyDataMerge.js'
+import { deepEqual, diffCalendarData, mergeStudyData, mergeCalendarData } from './studyDataMerge.js'
 import { createStudySyncState } from './studySyncState.js'
 
 const clone = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value))
@@ -12,7 +12,6 @@ const readSnapshot = data => data ? {
   updated_at: data.updated_at,
 } : null
 
-// Dependency injection keeps account switches, network conflicts and offline reloads testable.
 export function createStudySyncClient({ auth, api = '', request = (...args) => fetch(...args), storage,
   onDataMerged, onCalendarMerged, syncStatus = ref('idle'), lastSyncTime = ref(null) }) {
   const state = createStudySyncState(storage)
@@ -57,6 +56,14 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     return response
   }
 
+  const resetBaseline = () => {
+    const ticket = selectUser()
+    baseline = null
+    lastDataSubmission = null
+    lastCalendarSubmission = null
+    return state.reset(ticket)
+  }
+
   const fetchRemoteData = async (acknowledge = true) => {
     if (!auth.isLoggedIn.value) return null
     const ticket = selectUser()
@@ -65,14 +72,17 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     const result = await response.json()
     assertCurrent(ticket)
     const snapshot = readSnapshot(result.data)
-    // A missing row supports initial revision zero, as in the existing API contract.
+    // 新账号在服务端尚无记录时，首次写入约定以 expectedRevision: 0 提交。
     baseline = snapshot ?? { stats: {}, todos: [], settings: {}, revision: 0 }
     if (acknowledge) state.acknowledge(ticket, 'data', baseline)
     return snapshot
   }
 
-  const pushData = (stats, todos, settings, notify = true) => {
+  const pushData = (stats, todos, settings, options = true) => {
     if (!auth.isLoggedIn.value) return Promise.resolve(false)
+    const { notify = true, manageStatus = true } = typeof options === 'boolean'
+      ? { notify: options, manageStatus: true }
+      : (options || {})
     const ticket = selectUser()
     const original = clone({ stats, todos, settings })
     const preceding = lastDataSubmission?.pending ? lastDataSubmission : null
@@ -86,7 +96,7 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
       let base = startingBase
       let conflicted = !deepEqual(snapshot, original)
       try {
-        syncStatus.value = 'syncing'
+        if (manageStatus) syncStatus.value = 'syncing'
         for (let attempt = 0; attempt < 3; attempt++) {
           const revision = base.revision
           const body = isRevision(revision) ? { ...snapshot, expectedRevision: revision } : snapshot
@@ -115,15 +125,19 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
           lastPushedSnapshot = clone(snapshot)
           submission.applied = clone(snapshot)
           submission.pending = false
-          if (conflicted && notify && lastDataSubmission === submission && onDataMerged) onDataMerged(mergeStudyData(original, { stats, todos, settings }, snapshot))
-          syncStatus.value = 'done'
-          lastSyncTime.value = new Date()
+          if (conflicted && notify && lastDataSubmission === submission && onDataMerged) {
+            onDataMerged(mergeStudyData(original, { stats, todos, settings }, snapshot))
+          }
+          if (manageStatus) {
+            syncStatus.value = 'done'
+            lastSyncTime.value = new Date()
+          }
           return true
         }
         throw new Error('同步冲突重试次数过多')
       } catch (error) {
         submission.pending = false
-        if (current(ticket)) syncStatus.value = 'error'
+        if (manageStatus && current(ticket)) syncStatus.value = 'error'
         console.error('Push data error:', error)
         return false
       }
@@ -139,15 +153,16 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     if (!response.ok) throw new Error(`日历读取失败: ${response.status}`)
     const result = await response.json()
     assertCurrent(ticket)
-    const snapshot = result.data ?? { dailyLog: {}, plans: {} }
+    const raw = result.data ?? { dailyLog: {}, plans: {} }
+    const snapshot = mergeCalendarData(null, raw, raw)
     if (acknowledge) state.acknowledge(ticket, 'calendar', snapshot)
     return snapshot
   }
 
-  const pushCalendar = (dailyLog, plans) => {
+  const enqueueCalendarSync = (dailyLog, plans, { forcePull = false } = {}) => {
     if (!auth.isLoggedIn.value) return Promise.resolve(false)
     const ticket = selectUser()
-    const original = clone({ dailyLog, plans })
+    const original = clone({ dailyLog: dailyLog ?? {}, plans: plans ?? {} })
     const preceding = lastCalendarSubmission?.pending ? lastCalendarSubmission : null
     const submission = { original, applied: null, pending: true }
     lastCalendarSubmission = submission
@@ -156,19 +171,29 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
       if (!current(ticket)) return false
       try {
         const base = state.getCalendar()
+        const local = preceding?.applied ? mergeCalendarData(preceding.original, original, preceding.applied) : original
+        if (!forcePull && base && !diffCalendarData(base, local).hasChanges) {
+          submission.applied = clone(base)
+          submission.pending = false
+          return mergeCalendarData(original, { dailyLog, plans }, base)
+        }
         const remote = await fetchCalendar(false)
         assertCurrent(ticket)
-        const local = preceding?.applied ? mergeCalendarData(preceding.original, original, preceding.applied) : original
         const snapshot = mergeCalendarData(base, local, remote)
-        const response = await checked('/api/study/calendar', {
-          method: 'PUT', headers: requestHeaders, body: JSON.stringify(snapshot),
-        }, ticket)
-        if (!response.ok) throw new Error(`日历保存失败: ${response.status}`)
+        const diff = diffCalendarData(remote, snapshot)
+        if (diff.hasChanges) {
+          const response = await checked('/api/study/calendar', {
+            method: 'PUT', headers: requestHeaders, body: JSON.stringify(diff.payload),
+          }, ticket)
+          if (!response.ok) throw new Error(`日历保存失败: ${response.status}`)
+        }
         state.acknowledge(ticket, 'calendar', snapshot)
         submission.applied = clone(snapshot)
         submission.pending = false
         const applied = mergeCalendarData(original, { dailyLog, plans }, snapshot)
-        if (lastCalendarSubmission === submission && onCalendarMerged) onCalendarMerged(applied)
+        if (lastCalendarSubmission === submission && onCalendarMerged && !deepEqual(applied, { dailyLog, plans })) {
+          onCalendarMerged(applied)
+        }
         return applied
       } catch (error) {
         submission.pending = false
@@ -180,9 +205,11 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     return calendarQueue
   }
 
+  const pushCalendar = (dailyLog, plans) => enqueueCalendarSync(dailyLog, plans, { forcePull: false })
+
   const syncCalendar = async local => {
     const ticket = selectUser()
-    const merged = await pushCalendar(local.dailyLog, local.plans)
+    const merged = await enqueueCalendarSync(local?.dailyLog, local?.plans, { forcePull: true })
     if (!merged) throw new Error('日历同步失败')
     assertCurrent(ticket)
     return merged
@@ -193,18 +220,18 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     const ticket = selectUser()
     syncStatus.value = 'syncing'
     const [dataOk, calendarOk] = await Promise.all([
-      pushData(stats, todos, settings),
+      pushData(stats, todos, settings, { manageStatus: false }),
       calendar ? pushCalendar(calendar.dailyLog, calendar.plans) : Promise.resolve(true),
     ])
     if (!current(ticket)) return false
-    syncStatus.value = dataOk && calendarOk ? 'done' : 'error'
-    if (dataOk && calendarOk) lastSyncTime.value = new Date()
-    return dataOk && calendarOk
+    const ok = Boolean(dataOk && calendarOk)
+    syncStatus.value = ok ? 'done' : 'error'
+    if (ok) lastSyncTime.value = new Date()
+    return ok
   }
 
   const syncOnLogin = async (stats, todos, settings) => {
     const ticket = selectUser()
-    // Capture before GET, so a reload cannot erase this device's offline delta.
     const base = state.getData()
     const local = clone({ stats, todos, settings })
     const remote = await fetchRemoteData(false)
@@ -213,17 +240,19 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     const changed = !remote || !deepEqual(merged, {
       stats: remote.stats, todos: remote.todos, settings: remote.settings,
     })
+    const autoMerged = !!remote && (changed || !deepEqual(merged, local))
     if (changed) {
       const saved = await pushData(merged.stats, merged.todos, merged.settings, false)
       assertCurrent(ticket)
       if (!saved) throw new Error('学习数据同步失败')
-      return { autoMerged: !!remote, applyRemote: mergeStudyData(local, { stats, todos, settings }, lastPushedSnapshot) }
+      return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, lastPushedSnapshot) }
     }
     state.acknowledge(ticket, 'data', baseline)
-    // Settings-only accounts and countdown deletions must take this same path.
-    return { autoMerged: !!remote, applyRemote: mergeStudyData(local, { stats, todos, settings }, merged) }
+    syncStatus.value = 'done'
+    lastSyncTime.value = new Date()
+    return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, merged) }
   }
 
-  return { syncStatus, lastSyncTime, selectUser, fetchRemoteData, pushData, fetchCalendar,
+  return { syncStatus, lastSyncTime, selectUser, resetBaseline, fetchRemoteData, pushData, fetchCalendar,
     pushCalendar, syncCalendar, pushAll, syncOnLogin }
 }
