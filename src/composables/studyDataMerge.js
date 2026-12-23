@@ -158,10 +158,16 @@ const mergeTodos = (base, local, remote, preferRemote = false) => {
 
 const mergeSettings = (base, local, remote) => {
     const hasBase = base !== undefined && base !== null
-    const effectiveBase = hasBase ? base : (isObject(remote) ? getDefaultPomodoroSettings() : undefined)
+    if (!hasBase && !isObject(remote)) {
+        return isObject(local) ? clone(local) : {}
+    }
+    const effectiveBase = hasBase ? base : { ...getDefaultPomodoroSettings(), countdowns: [] }
     const preferRemote = !hasBase
     const result = mergeValue(effectiveBase, local, remote, preferRemote)
-    if (isObject(result) && (Array.isArray(local?.countdowns) || Array.isArray(remote?.countdowns))) {
+    const hasCountdownInput = hasBase
+        ? (Array.isArray(local?.countdowns) || Array.isArray(remote?.countdowns))
+        : ((Array.isArray(local?.countdowns) && local.countdowns.length > 0) || Array.isArray(remote?.countdowns))
+    if (isObject(result) && hasCountdownInput) {
         result.countdowns = mergeTodos(
             hasBase ? base?.countdowns : undefined,
             local?.countdowns ?? [],

@@ -10,7 +10,7 @@ const filename = new URL('./PomodoroTimer.vue', import.meta.url)
 const { descriptor } = parse(await readFile(filename, 'utf8'))
 const compiled = compileScript(descriptor, { id: 'timer-regression' }).content
 
-function fixture({ loggedIn = false, owner = '', fetchFails = false } = {}) {
+function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChanged = false, prevTokenUser = '' } = {}) {
   const values = new Map()
   globalThis.localStorage = {
     getItem: key => values.get(key) ?? null,
@@ -24,6 +24,8 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false } = {}) {
   const authLoggedIn = vue.ref(loggedIn)
   const authUserId = vue.ref(loggedIn ? 'B' : '')
   const authToken = vue.ref(loggedIn ? 'token' : '')
+  const authTokenChanged = vue.ref(tokenChanged)
+  const authPrevUser = vue.ref(prevTokenUser)
   const calls = { sync: 0, sound: 0, musicIn: 0, musicOut: 0, resetBaseline: 0, syncLogins: [] }
   globalThis.Audio = class {
     play() { calls.sound++; return Promise.resolve() }
@@ -42,12 +44,13 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false } = {}) {
         token: authToken,
         username: vue.ref('B'),
         userId: authUserId,
-        tokenUserChanged: vue.ref(false),
+        tokenUserChanged: authTokenChanged,
+        previousTokenUserId: authPrevUser,
         sessionExpired: vue.ref(false),
         isLoggedIn: authLoggedIn,
         isTokenExpired: () => false,
-        clearTokenUserChanged() {},
-        logout: async () => { authToken.value = ''; authUserId.value = ''; authLoggedIn.value = false; return true },
+        clearTokenUserChanged() { authTokenChanged.value = false; authPrevUser.value = '' },
+        logout: async () => { authToken.value = ''; authUserId.value = ''; authLoggedIn.value = false; authTokenChanged.value = false; authPrevUser.value = ''; return true },
       }),
       getTokenUserId: () => authUserId.value,
     },
@@ -324,4 +327,77 @@ test('triggerSync called while loadAccountData is in flight flushes once account
     t.mock.timers.tick(2500)
     assert.equal(f.calls.sync, 1)
   } finally { f.scope.stop() }
+})
+
+test('quota failure during logout preserves disk data and recovers from in-memory stash on re-login', async () => {
+  const f = fixture({ loggedIn: true, owner: 'A' })
+  try {
+    f.authUserId.value = 'A'
+    f.values.set('study_stats', JSON.stringify({ totalStudyTime: 240, totalPomodoros: 3, todayStudyTime: 240, todayPomodoros: 3, lastDate: f.state.getToday() }))
+    f.state.studyStats.totalStudyTime = 240
+    f.state.todos.value = [{ id: 'q1', text: 'Quota A', completed: false, pinned: false }]
+
+    const origSetItem = localStorage.setItem
+    localStorage.setItem = () => { throw new Error('QuotaExceededError') }
+    await f.state.handleLogout()
+    assert.equal(f.state.studyStats.totalStudyTime, 0)
+    assert.deepEqual(f.state.todos.value, [])
+    assert.equal(f.values.get('study_data_owner_id'), 'A')
+    assert.equal(JSON.parse(f.values.get('study_stats')).totalStudyTime, 240)
+
+    localStorage.setItem = origSetItem
+    f.calls.syncLogins.length = 0
+    f.authToken.value = 'token-a'
+    f.authLoggedIn.value = true
+    f.authUserId.value = 'A'
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    assert.equal(f.calls.syncLogins.at(-1).stats.totalStudyTime, 240)
+    assert.equal(f.calls.syncLogins.at(-1).todos[0].id, 'q1')
+  } finally { f.scope.stop() }
+})
+
+test('tokenUserChanged without local owner tag stashes under previousTokenUserId and owner-tag quota failure keeps stash intact', async () => {
+  const f = fixture({ loggedIn: true, owner: '', tokenChanged: true, prevTokenUser: 'A', fetchFails: true })
+  const origError = console.error
+  try {
+    console.error = () => {}
+    f.state.studyStats.totalStudyTime = 180
+    f.state.todos.value = [{ id: 'legacy-a', text: 'Legacy A' }]
+    await f.state.loadAccountData()
+    const stashed = JSON.parse(f.values.get('study_user_stash_v1:A'))
+    assert.equal(stashed.stats.totalStudyTime, 180)
+    assert.equal(stashed.todos[0].id, 'legacy-a')
+
+    const origSetItem = localStorage.setItem
+    localStorage.setItem = (key, value) => {
+      if (key === 'study_data_owner_id') throw new Error('QuotaExceededError')
+      origSetItem(key, value)
+    }
+    f.authUserId.value = 'A'
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+    assert.notEqual(f.values.get('study_user_stash_v1:A') ?? null, null)
+    localStorage.setItem = origSetItem
+  } finally { console.error = origError; f.scope.stop() }
+})
+
+test('concurrent loadAccountData for the same user deduplicates and failed offline guest login does not stash guest data on logout', async () => {
+  const f = fixture({ loggedIn: true, owner: '' })
+  try {
+    const [p1, p2] = [f.state.loadAccountData(), f.state.loadAccountData()]
+    await Promise.all([p1, p2])
+    assert.equal(f.calls.syncLogins.length, 1)
+    assert.equal(f.calls.resetBaseline, 1)
+  } finally { f.scope.stop() }
+
+  const guest = fixture({ loggedIn: true, owner: '', fetchFails: true })
+  const origError = console.error
+  try {
+    console.error = () => {}
+    guest.state.studyStats.totalStudyTime = 150
+    await guest.state.loadAccountData()
+    assert.equal(guest.state.accountDataReady.value, false)
+    await guest.state.handleLogout()
+    assert.equal(guest.values.get('study_user_stash_v1:B') ?? null, null)
+    assert.equal(guest.state.studyStats.totalStudyTime, 150)
+  } finally { console.error = origError; guest.scope.stop() }
 })

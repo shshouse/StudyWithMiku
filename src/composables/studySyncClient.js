@@ -17,7 +17,6 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
   const state = createStudySyncState(storage)
   let selected = null
   let baseline = null
-  let lastPushedSnapshot = null
   let lastDataSubmission = null
   let lastCalendarSubmission = null
   let dataQueue = Promise.resolve()
@@ -78,8 +77,8 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     return snapshot
   }
 
-  const pushData = (stats, todos, settings, options = true) => {
-    if (!auth.isLoggedIn.value) return Promise.resolve(false)
+  const enqueueDataPush = (stats, todos, settings, options = true) => {
+    if (!auth.isLoggedIn.value) return Promise.resolve({ ok: false, snapshot: null })
     const { notify = true, manageStatus = true } = typeof options === 'boolean'
       ? { notify: options, manageStatus: true }
       : (options || {})
@@ -90,7 +89,7 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     lastDataSubmission = submission
     const requestHeaders = headers()
     const run = async () => {
-      if (!current(ticket) || !baseline) return false
+      if (!current(ticket) || !baseline) return { ok: false, snapshot: null }
       let snapshot = preceding?.applied ? mergeStudyData(preceding.original, original, preceding.applied) : original
       const startingBase = clone(baseline)
       let base = startingBase
@@ -122,29 +121,33 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
           }
           baseline = saved ?? { ...clone(snapshot), revision: null }
           state.acknowledge(ticket, 'data', baseline)
-          lastPushedSnapshot = clone(snapshot)
-          submission.applied = clone(snapshot)
+          const committed = clone(snapshot)
+          submission.applied = committed
           submission.pending = false
           if (conflicted && notify && lastDataSubmission === submission && onDataMerged) {
-            onDataMerged(mergeStudyData(original, { stats, todos, settings }, snapshot))
+            onDataMerged(mergeStudyData(original, { stats, todos, settings }, committed))
           }
           if (manageStatus) {
             syncStatus.value = 'done'
             lastSyncTime.value = new Date()
           }
-          return true
+          return { ok: true, snapshot: committed }
         }
         throw new Error('同步冲突重试次数过多')
       } catch (error) {
         submission.pending = false
         if (manageStatus && current(ticket)) syncStatus.value = 'error'
         console.error('Push data error:', error)
-        return false
+        return { ok: false, snapshot: null }
       }
     }
-    dataQueue = dataQueue.then(run, run)
-    return dataQueue
+    const next = dataQueue.then(run, run)
+    dataQueue = next.then(() => undefined, () => undefined)
+    return next
   }
+
+  const pushData = (stats, todos, settings, options = true) =>
+    enqueueDataPush(stats, todos, settings, options).then(result => result.ok)
 
   const fetchCalendar = async (acknowledge = true) => {
     if (!auth.isLoggedIn.value) return null
@@ -242,10 +245,11 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     })
     const autoMerged = !!remote && (changed || !deepEqual(merged, local))
     if (changed) {
-      const saved = await pushData(merged.stats, merged.todos, merged.settings, false)
       assertCurrent(ticket)
-      if (!saved) throw new Error('学习数据同步失败')
-      return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, lastPushedSnapshot) }
+      const pushed = await enqueueDataPush(merged.stats, merged.todos, merged.settings, false)
+      assertCurrent(ticket)
+      if (!pushed.ok) throw new Error('学习数据同步失败')
+      return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, pushed.snapshot) }
     }
     state.acknowledge(ticket, 'data', baseline)
     syncStatus.value = 'done'

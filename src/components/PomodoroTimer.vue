@@ -546,7 +546,7 @@ const props = defineProps({
   }
 })
 
-const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
+const { token, username, userId, tokenUserChanged, previousTokenUserId, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
 const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, retryFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
@@ -701,11 +701,13 @@ const applyRemoteData = (remote, { markOwner = true } = {}) => {
   if (markOwner) markLocalStudyOwner()
   nextTick(() => { applyingRemote = false })
 }
-const resetPomodoroSettings = () => {
+const resetPomodoroSettings = ({ persist = true } = {}) => {
   const prevApplying = applyingRemote
   applyingRemote = true
   const defaults = getDefaultPomodoroSettings()
-  savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  if (persist) {
+    savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  }
   focusDuration.value = defaults.focusDuration
   breakDuration.value = defaults.breakDuration
   pauseMusicDuringBreak.value = defaults.pauseMusicDuringBreak
@@ -715,9 +717,11 @@ const resetPomodoroSettings = () => {
   pomodoroCount.value = defaults.pomodoroCount
   countdownDuration.value = defaults.countdownDuration
   notificationVolume.value = defaults.notificationVolume
-  setCountdowns([])
-  saveNotificationVolume(notificationVolume.value)
-  saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+  setCountdowns([], { persist })
+  if (persist) {
+    saveNotificationVolume(notificationVolume.value)
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+  }
   if (!isRunning.value) timeLeft.value = minToSec(focusDuration.value)
   if (!prevApplying) nextTick(() => { applyingRemote = false })
 }
@@ -762,18 +766,23 @@ watch(
 )
 
 const STUDY_DATA_OWNER_KEY = 'study_data_owner_id'
+const memoryUserStashes = new Map()
+let activeMemoryOwnerId = ''
+const clonePlain = (value) => JSON.parse(JSON.stringify(value))
 const userStashKey = (uid) => `study_user_stash_v1:${encodeURIComponent(uid)}`
 const getCurrentStudyUserId = () => userId.value || getTokenUserId(token.value)
 const getLocalStudyOwnerId = () => {
-  try { return localStorage.getItem(STUDY_DATA_OWNER_KEY) || '' } catch { return '' }
+  try { return localStorage.getItem(STUDY_DATA_OWNER_KEY) || activeMemoryOwnerId } catch { return activeMemoryOwnerId }
 }
 const markLocalStudyOwner = () => {
   const currentUserId = getCurrentStudyUserId()
   if (currentUserId) {
+    activeMemoryOwnerId = currentUserId
     try { localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId) } catch (error) { console.warn('保存学习数据归属失败', error) }
   }
 }
 const clearLocalStudyOwner = () => {
+  activeMemoryOwnerId = ''
   removeStoredItem(STUDY_DATA_OWNER_KEY)
 }
 const canAutoMarkOwner = () => isLoggedIn.value && accountDataReady.value && !isLocalStudyOwnerMismatch()
@@ -883,33 +892,39 @@ const saveStats = (sync = true, { markOwner = true } = {}) => {
   try { localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)) } catch (error) { console.warn('保存学习统计失败', error) }
   if (sync) triggerSync()
 }
-const resetLocalStudyData = () => {
+const resetLocalStudyData = ({ persist = true } = {}) => {
   Object.assign(studyStats, createDefaultStats())
   todos.value = []
-  saveStats(false, { markOwner: false })
-  saveTodos(false, { markOwner: false })
+  if (persist) {
+    saveStats(false, { markOwner: false })
+    saveTodos(false, { markOwner: false })
+  }
 }
 const stashUserStudyData = (targetOwner) => {
-  if (!targetOwner) return
-  writeStoredJson(userStashKey(targetOwner), {
+  if (!targetOwner) return false
+  const snapshot = clonePlain({
     stats: { ...studyStats },
     todos: todos.value,
     settings: withCountdownsSettings(),
     calendar: getCalendarData(),
   })
+  memoryUserStashes.set(targetOwner, snapshot)
+  return writeStoredJson(userStashKey(targetOwner), snapshot)
 }
 const readUserStudyStash = (targetOwner) => {
   if (!targetOwner) return null
+  if (memoryUserStashes.has(targetOwner)) return clonePlain(memoryUserStashes.get(targetOwner))
   return readStoredJson(userStashKey(targetOwner), null, isRecord)
 }
 const clearUserStudyStash = (targetOwner) => {
   if (!targetOwner) return
+  memoryUserStashes.delete(targetOwner)
   removeStoredItem(userStashKey(targetOwner))
 }
-const restoreUserStudyStash = (targetOwner, stash) => {
-  const guestStats = !getLocalStudyOwnerId() ? { ...studyStats } : null
-  const guestTodos = !getLocalStudyOwnerId() ? [...todos.value] : []
-  const guestCalendar = !getLocalStudyOwnerId() ? getCalendarData() : null
+const restoreUserStudyStash = (targetOwner, stash, { mergeGuest = false } = {}) => {
+  const guestStats = mergeGuest ? { ...studyStats } : null
+  const guestTodos = mergeGuest ? [...todos.value] : []
+  const guestCalendar = mergeGuest ? getCalendarData() : null
 
   applyRemoteData({
     stats: isRecord(stash.stats) ? stash.stats : createDefaultStats(),
@@ -958,28 +973,42 @@ const restoreUserStudyStash = (targetOwner, stash) => {
   }
   setCalendarData({ dailyLog: nextLog, plans: nextPlans })
   if (targetOwner) {
-    try { localStorage.setItem(STUDY_DATA_OWNER_KEY, targetOwner) } catch {}
-    clearUserStudyStash(targetOwner)
+    activeMemoryOwnerId = targetOwner
+    let ownerPersisted = false
+    try {
+      localStorage.setItem(STUDY_DATA_OWNER_KEY, targetOwner)
+      ownerPersisted = localStorage.getItem(STUDY_DATA_OWNER_KEY) === targetOwner
+    } catch {
+      ownerPersisted = false
+    }
+    if (ownerPersisted) {
+      clearUserStudyStash(targetOwner)
+    }
   }
 }
-const clearActiveWorkspace = () => {
-  clearLocalStudyOwner()
-  resetLocalStudyData()
-  resetPomodoroSettings()
-  setCalendarData({ dailyLog: {}, plans: {} })
+const clearActiveWorkspace = ({ clearStorage = true } = {}) => {
+  activeMemoryOwnerId = ''
+  if (clearStorage) clearLocalStudyOwner()
+  resetLocalStudyData({ persist: clearStorage })
+  resetPomodoroSettings({ persist: clearStorage })
+  setCalendarData({ dailyLog: {}, plans: {} }, { persist: clearStorage })
 }
 const handleLogout = async () => {
   accountLoad++
+  inFlightLoadPromise = null
+  inFlightLoadOwner = ''
   pendingSync = false
   if (pushTimeout) {
     clearTimeout(pushTimeout)
     pushTimeout = null
   }
   if (isRunning.value) pauseTimer()
-  const previousOwner = getLocalStudyOwnerId() || getCurrentStudyUserId()
-  if (previousOwner) stashUserStudyData(previousOwner)
+  const previousOwner = getLocalStudyOwnerId()
   accountDataReady.value = false
-  clearActiveWorkspace()
+  if (previousOwner) {
+    const persisted = stashUserStudyData(previousOwner)
+    clearActiveWorkspace({ clearStorage: persisted })
+  }
   await logout()
 }
 // 页面常驻跨过午夜时，本地“今日”不会自己归零；每次累加前按真实日期校正一次
@@ -1625,11 +1654,18 @@ onMounted(() => {
 })
 
 let accountLoad = 0
-const loadAccountData = async () => {
-  const request = ++accountLoad
+let inFlightLoadOwner = ''
+let inFlightLoadPromise = null
+const loadAccountData = () => {
+  if (!isLoggedIn.value || isTokenExpired()) return Promise.resolve()
   const owner = getCurrentStudyUserId()
+  if (inFlightLoadPromise && inFlightLoadOwner === owner && !isLocalStudyOwnerMismatch()) {
+    return inFlightLoadPromise
+  }
+  const request = ++accountLoad
+  inFlightLoadOwner = owner
   const stillCurrent = () => request === accountLoad && owner === getCurrentStudyUserId() && isLoggedIn.value
-  if (isLoggedIn.value && !isTokenExpired()) {
+  const task = (async () => {
     try {
       accountDataReady.value = false
       if (isLocalStudyOwnerMismatch()) {
@@ -1638,18 +1674,26 @@ const loadAccountData = async () => {
           pushTimeout = null
         }
         if (isRunning.value) pauseTimer()
-        const previousOwner = getLocalStudyOwnerId()
+        const previousOwner = getLocalStudyOwnerId() || previousTokenUserId.value
+        let stashPersisted = true
         if (previousOwner && previousOwner !== owner) {
-          stashUserStudyData(previousOwner)
+          stashPersisted = stashUserStudyData(previousOwner)
+        } else if (!previousOwner && (studyStats.totalStudyTime > 0 || studyStats.totalPomodoros > 0 || todos.value.length > 0)) {
+          stashPersisted = writeStoredJson('study_unowned_mismatch_backup_v1', clonePlain({
+            stats: { ...studyStats },
+            todos: todos.value,
+            settings: withCountdownsSettings(),
+            calendar: getCalendarData(),
+          }))
         }
-        clearActiveWorkspace()
+        clearActiveWorkspace({ clearStorage: stashPersisted })
         clearTokenUserChanged()
       }
 
       const localOwner = getLocalStudyOwnerId()
-      const stash = localOwner === owner ? null : readUserStudyStash(owner)
+      const stash = readUserStudyStash(owner)
       if (stash) {
-        restoreUserStudyStash(owner, stash)
+        restoreUserStudyStash(owner, stash, { mergeGuest: !localOwner })
       } else if (!localOwner) {
         resetBaseline?.()
       }
@@ -1662,6 +1706,7 @@ const loadAccountData = async () => {
       if (!stillCurrent()) return
       setCalendarData(mergedCalendar)
       markLocalStudyOwner()
+      clearUserStudyStash(owner)
       clearTokenUserChanged()
       accountDataReady.value = true
       await nextTick()
@@ -1671,12 +1716,19 @@ const loadAccountData = async () => {
       }
     } catch (error) {
       console.error('Study sync skipped:', error)
+    } finally {
+      if (inFlightLoadPromise === task) {
+        inFlightLoadPromise = null
+        inFlightLoadOwner = ''
+      }
     }
-  }
+  })()
+  inFlightLoadPromise = task
+  return task
 }
 watch(userId, () => {
   if (isLoggedIn.value) loadAccountData()
-  else { accountLoad++; pendingSync = false; accountDataReady.value = false; clearTimeout(pushTimeout) }
+  else { accountLoad++; inFlightLoadPromise = null; inFlightLoadOwner = ''; pendingSync = false; accountDataReady.value = false; clearTimeout(pushTimeout) }
 }, { flush: 'sync' })
 onMounted(async () => {
   setHitokoto()

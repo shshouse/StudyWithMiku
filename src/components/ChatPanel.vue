@@ -537,12 +537,20 @@ const getLastVisibleMessageId = () => {
   return lastId
 }
 
-const updateLastSeenFromViewport = () => {
-  const lastId = getLastVisibleMessageId()
-  if (lastId) {
-    lastSeenMessageId.value = lastId
-    try { localStorage.setItem(SEEN_MESSAGE_KEY, lastId) } catch {}
+const advanceLastSeenId = (candidateId) => {
+  if (!candidateId) return
+  const msgs = props.messages
+  const nextIdx = msgs.findIndex(m => m.id === candidateId)
+  if (nextIdx === -1) return
+  const currentIdx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
+  if (nextIdx > currentIdx) {
+    lastSeenMessageId.value = candidateId
+    try { localStorage.setItem(SEEN_MESSAGE_KEY, candidateId) } catch {}
   }
+}
+
+const updateLastSeenFromViewport = () => {
+  advanceLastSeenId(getLastVisibleMessageId())
 }
 
 const recomputeUnreadFromLastSeen = () => {
@@ -566,9 +574,18 @@ const handleScroll = () => {
   const currentScrollTop = el.scrollTop
   const atBottom = isAtBottom()
   autoScrollPending.value = atBottom
-  if (atBottom) unreadCount.value = 0
-  updateLastSeenFromViewport()
-  recomputeUnreadFromLastSeen()
+  if (atBottom) {
+    const msgs = props.messages
+    if (msgs.length) advanceLastSeenId(msgs[msgs.length - 1].id)
+    unreadCount.value = 0
+  } else {
+    updateLastSeenFromViewport()
+    const msgs = props.messages
+    const idx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
+    if (idx !== -1) {
+      unreadCount.value = Math.min(unreadCount.value, Math.max(0, msgs.length - 1 - idx))
+    }
+  }
   if (scrollSaveTimer) clearTimeout(scrollSaveTimer)
   scrollSaveTimer = setTimeout(saveScrollPosition, SCROLL_SAVE_DEBOUNCE)
   if (
@@ -598,7 +615,12 @@ const restoreScrollPosition = async () => {
     if (raw) {
       const saved = JSON.parse(raw)
       if (saved && Number.isFinite(saved.scrollTop)) {
-        if (saved.lastSeenId) lastSeenMessageId.value = saved.lastSeenId
+        if (saved.lastSeenId) {
+          const msgs = props.messages
+          if (!lastSeenMessageId.value || msgs.findIndex(m => m.id === saved.lastSeenId) > msgs.findIndex(m => m.id === lastSeenMessageId.value)) {
+            lastSeenMessageId.value = saved.lastSeenId
+          }
+        }
         const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
         el.scrollTop = Math.min(Math.max(0, saved.scrollTop), maxScroll)
         autoScrollPending.value = isAtBottom()

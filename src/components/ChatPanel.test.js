@@ -93,3 +93,38 @@ test('failed drafts preserve occupied input and retry via retryFailed with clien
   assert.deepEqual(retried, ['failed-1'])
   assert.equal(state.chatInput, 'still writing')
 })
+
+test('scrolling up past read messages does not inflate unreadCount or move lastSeenMessageId backward', async t => {
+  const list = Array.from({ length: 5 }, (_, i) => message(i + 1))
+  const { state, props } = await mountPanel(t, { messages: list })
+  let visibleId = 'm-5'
+  state.chatMessagesRef = {
+    scrollHeight: 1000,
+    clientHeight: 200,
+    scrollTop: 800,
+    getBoundingClientRect: () => ({ top: 0, bottom: 200 }),
+    querySelector: () => null,
+    querySelectorAll: selector => selector === '[data-mid]'
+      ? [{ dataset: { mid: visibleId }, getBoundingClientRect: () => ({ top: 10, bottom: 50 }) }]
+      : [],
+  }
+  state.handleScroll()
+  assert.equal(state.unreadCount, 0)
+  assert.equal(localStorage.getItem('study_chat_last_seen_id'), 'm-5')
+
+  visibleId = 'm-2'
+  state.chatMessagesRef.scrollTop = 100
+  state.handleScroll()
+  assert.equal(state.unreadCount, 0)
+  assert.equal(localStorage.getItem('study_chat_last_seen_id'), 'm-5')
+
+  props.messages = [...list, message(6), message(7)]
+  await settle()
+  assert.equal(state.unreadCount, 2)
+
+  visibleId = 'm-6'
+  state.chatMessagesRef.scrollTop = 500
+  state.handleScroll()
+  assert.equal(state.unreadCount, 1)
+  assert.equal(localStorage.getItem('study_chat_last_seen_id'), 'm-6')
+})

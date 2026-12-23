@@ -37,9 +37,9 @@ export function useCountdown() {
     persist()
   }
 
-  const setCountdowns = (list) => {
+  const setCountdowns = (list, { persist: shouldPersist = true } = {}) => {
     countdowns.value = sanitize(list)
-    persist()
+    if (shouldPersist) persist()
   }
 
   return { countdowns, addCountdown, deleteCountdown, setCountdowns, MAX_COUNT }

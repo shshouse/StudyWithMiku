@@ -137,11 +137,13 @@ export function useCalendar() {
     plans: plans.value,
   })
 
-  const setCalendarData = (data) => {
+  const setCalendarData = (data, { persist = true } = {}) => {
     dailyLog.value = sanitizeDailyLog(data?.dailyLog)
     plans.value = sanitizePlans(data?.plans)
-    saveDailyLog(dailyLog.value)
-    savePlans(plans.value)
+    if (persist) {
+      saveDailyLog(dailyLog.value)
+      savePlans(plans.value)
+    }
   }
 
   return {

@@ -121,6 +121,25 @@ test('first login uploads non-default guest settings without overwriting custom 
   assert.equal(remote.data.settings.breakDuration, 15)
 })
 
+test('first login omits empty countdowns PUT when remote settings has no countdowns key and preserves guest settings when remote settings is null', async () => {
+  const remote = server(0), storage = memory()
+  remote.data.settings = { focusDuration: 45, timerMode: 'countdown' }
+  const first = await login(client(remote, storage), 0, { ...getDefaultPomodoroSettings(), countdowns: [] })
+  assert.equal(first.applyRemote.settings.focusDuration, 45)
+  assert.equal(remote.writes.length, 0)
+
+  const nullSettingsServer = server(0)
+  nullSettingsServer.data.settings = null
+  const guest = {
+    ...getDefaultPomodoroSettings(),
+    focusDuration: 50,
+    countdowns: [{ id: 'g1', title: 'Exam', date: '2027-06-01' }],
+  }
+  const second = await login(client(nullSettingsServer, memory()), 0, guest)
+  assert.equal(second.applyRemote.settings.focusDuration, 50)
+  assert.equal(second.applyRemote.settings.countdowns[0].id, 'g1')
+})
+
 test('calendar offline baseline persists, repeat saves stay 300 and changed autosync preserves later remote work', async () => {
   const remote = server(), storageA = memory(), storageB = memory()
   await client(remote, storageA).fetchCalendar()

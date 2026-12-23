@@ -4,11 +4,13 @@ const STUDY_TOKEN_KEY = 'study_auth_token'
 const STUDY_USER_KEY = 'study_auth_user'
 const STUDY_USER_ID_KEY = 'study_auth_user_id'
 const STUDY_TOKEN_USER_CHANGED_KEY = 'study_auth_token_user_changed'
+const STUDY_PREV_USER_ID_KEY = 'study_auth_prev_user_id'
 
 const token = ref(localStorage.getItem(STUDY_TOKEN_KEY) || '')
 const username = ref(localStorage.getItem(STUDY_USER_KEY) || '')
 const userId = ref(getTokenUserId(token.value) || localStorage.getItem(STUDY_USER_ID_KEY) || '')
 const tokenUserChanged = ref(sessionStorage.getItem(STUDY_TOKEN_USER_CHANGED_KEY) === '1')
+const previousTokenUserId = ref(sessionStorage.getItem(STUDY_PREV_USER_ID_KEY) || '')
 const sessionExpired = ref(false)
 const isLoggedIn = computed(() => !!token.value)
 
@@ -91,11 +93,14 @@ export function useStudyAuth() {
 
             token.value = callbackToken
             tokenUserChanged.value = changed
+            previousTokenUserId.value = changed ? previousUserId : ''
             localStorage.setItem(STUDY_TOKEN_KEY, callbackToken)
             if (changed) {
                 sessionStorage.setItem(STUDY_TOKEN_USER_CHANGED_KEY, '1')
+                sessionStorage.setItem(STUDY_PREV_USER_ID_KEY, previousUserId)
             } else {
                 sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+                sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
             }
 
 
@@ -117,11 +122,13 @@ export function useStudyAuth() {
         username.value = ''
         userId.value = ''
         tokenUserChanged.value = false
+        previousTokenUserId.value = ''
         sessionExpired.value = false
         localStorage.removeItem(STUDY_TOKEN_KEY)
         localStorage.removeItem(STUDY_USER_KEY)
         localStorage.removeItem(STUDY_USER_ID_KEY)
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+        sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
         if (logoutToken) {
             const controller = new AbortController()
             const timeoutId = setTimeout(() => controller.abort(), 5000)
@@ -146,7 +153,9 @@ export function useStudyAuth() {
 
     const clearTokenUserChanged = () => {
         tokenUserChanged.value = false
+        previousTokenUserId.value = ''
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+        sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
     }
 
 
@@ -183,6 +192,7 @@ export function useStudyAuth() {
         username,
         userId,
         tokenUserChanged,
+        previousTokenUserId,
         sessionExpired,
         isLoggedIn,
         login,
