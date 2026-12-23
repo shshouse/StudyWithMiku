@@ -343,6 +343,7 @@
                   :pending-messages="pendingMessages"
                   :failed-drafts="failedDrafts"
                   :dismiss-failed="dismissFailed"
+                  :retry-failed="retryFailed"
                   :current-user-id="getCurrentStudyUserId()"
                   :current-username="username"
                   :send-message="sendChatMessage"
@@ -455,6 +456,7 @@
     :pending-messages="pendingMessages"
     :failed-drafts="failedDrafts"
     :dismiss-failed="dismissFailed"
+    :retry-failed="retryFailed"
     :current-user-id="getCurrentStudyUserId()"
     :current-username="username"
     :send-message="sendChatMessage"
@@ -545,7 +547,7 @@ const props = defineProps({
 })
 
 const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
-const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
+const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, retryFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
 const { playlistId, platform, bitrate, loading: musicLoading, importProgress, lastImportStats, applyCustomPlaylist, refreshImportedPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, isImportPlatform, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
@@ -553,7 +555,7 @@ const { syncStatus, lastSyncTime, resetBaseline, fetchRemoteData, syncOnLogin, f
   onDataMerged: (data) => applyRemoteData(data),
   onCalendarMerged: (data) => setCalendarData(data),
 })
-const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown({ onChange: () => triggerSync() })
+const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown()
 const { crossfadeEnabled, toggleCrossfade, fadeMusicOut, fadeMusicIn, duckMusicForNotification } = useCrossfade()
 const { recordStudyTime: calendarRecordStudy, recordPomodoro: calendarRecordPomodoro, getCalendarData, setCalendarData } = useCalendar()
 
@@ -1272,7 +1274,7 @@ const shouldRecordFocus = () => timerMode.value === 'countdown' || (timerMode.va
 const clearScheduledTick = () => {
   if (timer) { clearTimeout(timer); timer = null }
 }
-const shouldApplyImmediateAudioTransition = (completedAt) => !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
+const shouldApplyImmediateAudioTransition = (completedAt) => resumingVisibility || !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
 const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
   const ap = getAPlayerInstance()
   const immediate = shouldApplyImmediateAudioTransition(completedAt)
@@ -1348,6 +1350,7 @@ watch(countdownDuration, (v) => {
   triggerSync()
 })
 watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value); triggerSync() })
+watch(countdowns, () => { triggerSync() })
 
 const setHitokoto = async () => {
   currentHitokoto.value = getRandomQuote()
@@ -1446,6 +1449,7 @@ const timerUpdate = () => {
   }
 
   const now = Date.now()
+  const statusBefore = currentStatus.value
   const completedPhases = []
   let guard = 0
 
@@ -1463,10 +1467,10 @@ const timerUpdate = () => {
 
   if (completedPhases.length > 0) {
     const lastCompletion = completedPhases[completedPhases.length - 1]
-    // Only reconcile the final phase, never replay missed transitions.
-    if (!resumingVisibility && completedPhases.length === 1) {
-      const effectiveCompletedStatus = currentStatus.value === STATUS.FOCUS ? STATUS.BREAK : STATUS.FOCUS
-      updateMusicForPhaseTransition(effectiveCompletedStatus, lastCompletion.completedAt)
+    const wasFocus = statusBefore === STATUS.FOCUS
+    const isFocus = currentStatus.value === STATUS.FOCUS
+    if (wasFocus !== isFocus) {
+      updateMusicForPhaseTransition(wasFocus ? STATUS.FOCUS : STATUS.BREAK, lastCompletion.completedAt)
     }
     const shouldNotify = !resumingVisibility && completedPhases.length === 1
     if (shouldNotify) notifyPhaseComplete(lastCompletion.completedStatus, lastCompletion.completedAt)

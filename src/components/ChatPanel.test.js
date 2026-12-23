@@ -75,25 +75,22 @@ test('loading earlier history does not create unread arrivals', async t => {
   assert.equal(state.unreadCount, 0)
 })
 
-test('failed drafts preserve occupied input and retry their exact payload before dismissal', async t => {
-  const dismissed = []
-  const sent = []
+test('failed drafts preserve occupied input and retry via retryFailed with clientId when provided', async t => {
+  const retried = []
   let accepted = false
   const draft = { clientId: 'failed-1', content: '[reply:m-1][sticker:5]', location: '上海', error: 'failed' }
   const { state, props } = await mountPanel(t, {
-    failedDrafts: [], dismissFailed: id => dismissed.push(id),
-    sendMessage: (content, location) => { sent.push({ content, location }); return accepted },
+    failedDrafts: [],
+    retryFailed: id => { if (accepted) retried.push(id); return accepted },
   })
   state.chatInput = 'still writing'
   props.failedDrafts = [draft]
   await settle()
   assert.equal(state.chatInput, 'still writing')
-  assert.deepEqual(dismissed, [])
   state.retryFailedDraft(draft)
-  assert.deepEqual(dismissed, [])
+  assert.deepEqual(retried, [])
   accepted = true
   state.retryFailedDraft(draft)
-  assert.deepEqual(dismissed, ['failed-1'])
-  assert.deepEqual(sent.at(-1), { content: draft.content, location: '上海' })
+  assert.deepEqual(retried, ['failed-1'])
   assert.equal(state.chatInput, 'still writing')
 })

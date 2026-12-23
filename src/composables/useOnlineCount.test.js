@@ -10,7 +10,7 @@ const renderer = createRenderer({
 })
 const message = n => ({ id: `m-${n}`, content: String(n), createdAt: new Date(1700000000000 + n * 1000).toISOString() })
 
-const mountChat = t => {
+const mountChat = (t, options = {}) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] })
   t.mock.method(console, 'log', () => {})
   const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -32,7 +32,7 @@ const mountChat = t => {
   }
   globalThis.WebSocket = FakeSocket
   let chat
-  const app = renderer.createApp({ setup() { chat = useOnlineCount('wss://chat.test'); return () => h('div') } })
+  const app = renderer.createApp({ setup() { chat = useOnlineCount('wss://chat.test', options); return () => h('div') } })
   app.mount({})
   t.after(() => app.unmount())
   FakeSocket.instance.onopen()
@@ -67,4 +67,17 @@ test('history pagination advances its cursor and stops at the retention cap', t 
   assert.equal(chat.loadMoreMessages(), false)
   socket.receive({ type: 'history', messages: [message(600)], hasMore: true })
   assert.equal(chat.hasMoreHistory.value, false)
+})
+
+test('outbox-owned send error populates failedDrafts without duplicating into chatError and supports retryFailed', t => {
+  const { chat, socket } = mountChat(t, { userId: 'u-1', username: 'Miku', token: 'tok' })
+  socket.receive({ type: 'auth', ok: true, caps: ['client_id_v1', 'chat_ack_v1'] })
+  assert.equal(chat.sendChatMessage('hello'), true)
+  const sentChat = socket.sent.find(item => item.type === 'chat')
+  socket.receive({ type: 'error', clientId: sentChat.clientId, code: 'invalid_content', message: '消息内容过长' })
+  assert.equal(chat.failedDrafts.value.length, 1)
+  assert.equal(chat.chatError.value, '')
+  assert.equal(chat.retryFailed(sentChat.clientId), true)
+  assert.equal(chat.failedDrafts.value.length, 0)
+  assert.equal(socket.sent.at(-1).clientId, sentChat.clientId)
 })

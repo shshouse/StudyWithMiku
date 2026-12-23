@@ -49,3 +49,19 @@ for (const outcome of ['offline', 'server failure', 'unauthorized', 'success', '
     assert.equal(await result, true)
   })
 }
+
+test('logout succeeds without AbortSignal.timeout and isTokenExpired rejects non-numeric exp', async t => {
+  const savedTimeout = AbortSignal.timeout
+  Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true })
+  t.after(() => Object.defineProperty(AbortSignal, 'timeout', { value: savedTimeout, configurable: true, writable: true }))
+  const badJwt = `header.${Buffer.from(JSON.stringify({ sub: 'u-2', username: 'Rin' })).toString('base64url')}.signature`
+  replaceGlobal(t, 'window', { location: { hash: `#study_token=${badJwt}`, pathname: '/', search: '' } })
+  replaceGlobal(t, 'history', { replaceState() {} })
+  t.mock.method(globalThis, 'fetch', async () => ({ ok: true, status: 200 }))
+  let auth
+  const app = renderer.createApp({ setup() { auth = useStudyAuth(); return () => h('div') } })
+  app.mount({})
+  t.after(() => app.unmount())
+  assert.equal(auth.isTokenExpired(), true)
+  assert.equal(await auth.logout(), true)
+})

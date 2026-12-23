@@ -261,6 +261,7 @@ const props = defineProps({
   pendingMessages: { type: Array, default: () => [] },
   failedDrafts: { type: Array, default: () => [] },
   dismissFailed: { type: Function, default: null },
+  retryFailed: { type: Function, default: null },
   onlineCount: { type: Number, default: 0 },
   isConnected: { type: Boolean, default: false },
   isAuthenticated: { type: Boolean, default: false },
@@ -646,6 +647,10 @@ const submit = () => {
   }
 }
 const retryFailedDraft = (draft) => {
+  if (props.retryFailed) {
+    props.retryFailed(draft.clientId)
+    return
+  }
   if (props.sendMessage(draft.content, draft.location)) {
     props.dismissFailed?.(draft.clientId)
   }
@@ -1190,6 +1195,22 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   background: rgba(244, 67, 54, 0.16);
   border: 1px solid rgba(244, 67, 54, 0.28);
 }
+.chat-failed-draft {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.chat-failed-draft > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-failed-draft > .action-btn {
+  flex-shrink: 0;
+  padding: 0.25rem 0.55rem;
+}
 .chat-form { display: flex; gap: 0.6rem; align-items: center; }
 .chat-input-wrapper {
   position: relative;
@@ -1423,7 +1444,8 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   cursor: pointer;
   transition: all 0.3s ease;
 }
-.action-btn:hover { background: rgba(255, 255, 255, 0.2); }
+.action-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); }
+.action-btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .chat-send-btn {
   flex-shrink: 0;
   padding: 0.65rem 1rem;

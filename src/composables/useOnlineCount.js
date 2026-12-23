@@ -201,7 +201,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             const ownedByOutbox = data.clientId && outbox.handleSendError(data.clientId, data.code, data.message)
             if (ownedByOutbox) {
               if (data.code === 'unauthorized') updateAuth()
-              if (data.code !== 'rate_limited') chatError.value = data.message || '发送失败'
             } else {
               chatError.value = data.message || '连接异常'
             }
@@ -314,6 +313,7 @@ export function useOnlineCount(wsUrl, options = {}) {
     pendingMessages: outbox.pendingMessages,
     failedDrafts: outbox.failedDrafts,
     dismissFailed: outbox.dismissFailed,
+    retryFailed: outbox.retryFailed,
     sendChatMessage,
     loadMoreMessages,
   }

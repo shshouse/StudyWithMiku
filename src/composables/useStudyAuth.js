@@ -124,18 +124,22 @@ export function useStudyAuth() {
         localStorage.removeItem(STUDY_USER_ID_KEY)
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
         if (logoutToken) {
+            const controller = new AbortController()
+            const timeoutId = setTimeout(() => controller.abort(), 5000)
             try {
                 const response = await fetch(`${MIKUMOD_API}/api/study/logout`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${logoutToken}` },
                     cache: 'no-store',
-                    signal: AbortSignal.timeout(5000),
+                    signal: controller.signal,
                 })
                 if (!response.ok && response.status !== 401) {
                     console.error('Study logout error:', response.status)
                 }
             } catch (error) {
                 console.error('Study logout error:', error)
+            } finally {
+                clearTimeout(timeoutId)
             }
         }
         return true
@@ -156,7 +160,7 @@ export function useStudyAuth() {
     const isTokenExpired = () => {
         if (!token.value) return true
         const payload = getTokenPayload(token.value)
-        if (!payload) return true
+        if (!payload || typeof payload.exp !== 'number') return true
         return payload.exp < Math.floor(Date.now() / 1000)
     }
 

@@ -1,7 +1,12 @@
 import { computed, ref } from 'vue'
 
-// 发出前先写入本地队列，收到服务端确认后才移除。刷新、断线、重连都不会丢。
-// 每条消息带一个本地生成的 clientId，服务端用它去重，重复补发不会产生两条。
+const INTERNAL_TERMS_RE = /接口|字段|缓存|同步|数据库|权限策略/
+const sanitizeErrorText = (code, message) => {
+  if (code === 'unauthorized') return '请重新登录后发送'
+  if (code === 'persistence_failed' || code === 'server_misconfigured') return '发送失败'
+  if (message && !INTERNAL_TERMS_RE.test(message)) return message
+  return '发送失败'
+}
 
 const STORAGE_KEY = 'chat_outbox_v1'
 const ACK_TIMEOUT_MS = 10000
@@ -83,6 +88,25 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     persist()
   }
 
+  const retryFailed = (clientId) => {
+    if (!clientId || !canSend()) return false
+    const userId = currentUserId()
+    const draft = failedEntries.value.find(item => item.clientId === clientId && item.userId === userId)
+    if (!draft) return false
+    failedEntries.value = failedEntries.value.filter(item => !(item.clientId === clientId && item.userId === userId))
+    entries.value = [...entries.value, {
+      clientId: draft.clientId,
+      userId: draft.userId,
+      content: draft.content,
+      location: draft.location,
+      createdAt: Date.now(),
+      attempts: 0,
+    }]
+    persist()
+    flush()
+    return true
+  }
+
   const pendingMessages = computed(() => {
     const userId = currentUserId()
     return entries.value
@@ -133,7 +157,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       if (inFlightId.value !== entry.clientId) return
       inFlightId.value = ''
       if (!canSend()) return
-      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时，请重试')
+      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时')
       else flush()
     }, ACK_TIMEOUT_MS)
   }
@@ -169,7 +193,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     }
 
     if (code === 'unauthorized') {
-      failEntry(entry, message || '请重新登录后发送')
+      failEntry(entry, sanitizeErrorText(code, message))
       return true
     }
 
@@ -179,7 +203,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       return true
     }
 
-    failEntry(entry, message || '发送失败，请重试')
+    failEntry(entry, sanitizeErrorText(code, message))
     return true
   }
 
@@ -219,6 +243,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     enqueue,
     confirm,
     dismissFailed,
+    retryFailed,
     handleSendError,
     handleReady,
     handleDisconnect,

@@ -49,6 +49,7 @@
         :pending-messages="pendingMessages"
         :failed-drafts="failedDrafts"
         :dismiss-failed="dismissFailed"
+        :retry-failed="retryFailed"
         :online-count="onlineCount"
         :is-connected="isConnected"
         :is-authenticated="isAuthenticated"
@@ -92,6 +93,7 @@ const props = defineProps({
   pendingMessages: { type: Array, default: () => [] },
   failedDrafts: { type: Array, default: () => [] },
   dismissFailed: { type: Function, default: null },
+  retryFailed: { type: Function, default: null },
   onlineCount: { type: Number, default: 0 },
   isConnected: { type: Boolean, default: false },
   isAuthenticated: { type: Boolean, default: false },

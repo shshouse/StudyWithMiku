@@ -129,7 +129,7 @@ test('full local storage cannot stop timer tick scheduling', t => {
   } finally { console.warn = warn; f.scope.stop() }
 })
 
-test('returning after multiple phases does not replay music or notification sounds', t => {
+test('returning after multiple phases reconciles net focus/break music state without replaying intermediate transitions or sounds', t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 })
   const f = fixture()
   try {
@@ -140,12 +140,33 @@ test('returning after multiple phases does not replay music or notification soun
     const sounds = f.calls.sound
     document.visibilityState = 'hidden'
     f.state.handleVisibilityChange()
-    t.mock.timers.setTime(Date.now() + 30000)
+    t.mock.timers.setTime(Date.now() + 24000)
     document.visibilityState = 'visible'
     f.state.handleVisibilityChange()
     assert.equal(f.calls.musicIn, 0)
     assert.equal(f.calls.musicOut, 0)
     assert.equal(f.calls.sound, sounds)
+    assert.equal(f.state.currentStatus.value, 'focus')
+
+    document.visibilityState = 'hidden'
+    f.state.handleVisibilityChange()
+    t.mock.timers.setTime(Date.now() + 6000)
+    document.visibilityState = 'visible'
+    f.state.handleVisibilityChange()
+    assert.equal(f.calls.musicOut, 1)
+    assert.equal(f.calls.musicIn, 0)
+    assert.equal(f.calls.sound, sounds)
+    assert.notEqual(f.state.currentStatus.value, 'focus')
+
+    document.visibilityState = 'hidden'
+    f.state.handleVisibilityChange()
+    t.mock.timers.setTime(Date.now() + 6000)
+    document.visibilityState = 'visible'
+    f.state.handleVisibilityChange()
+    assert.equal(f.calls.musicOut, 1)
+    assert.equal(f.calls.musicIn, 1)
+    assert.equal(f.calls.sound, sounds)
+    assert.equal(f.state.currentStatus.value, 'focus')
     assert.ok(f.state.completedPomodoros.value > 0)
   } finally { f.scope.stop() }
 })

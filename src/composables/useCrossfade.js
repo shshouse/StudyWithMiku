@@ -390,6 +390,10 @@ const onPause = () => {
 
 const onPlay = () => {
   userPaused = false
+  if (breakResumePending) {
+    breakResumePending = false
+    if (!isProgramControlling()) restoreVolume(player)
+  }
 }
 
 const onListSwitch = () => {

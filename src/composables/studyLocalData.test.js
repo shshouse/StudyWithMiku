@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { effectScope } from 'vue'
+import { effectScope, watch } from 'vue'
 import { useCalendar } from './useCalendar.js'
 import { useCountdown, getCountdownDays } from './useCountdown.js'
 import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans, formatLocalDate, normalizeStudyDate } from '../utils/studyStorage.js'
@@ -45,23 +45,28 @@ test('denied and corrupt storage keep calendar and countdown edits usable', () =
   assert.deepEqual(sanitizePlans({ '2026-11-08': [null, { id: 1, text: 'read' }], bad: [] }), { '2026-11-08': [{ id: 1, text: 'read' }] })
 })
 
-test('countdown IDs stay unique for same-millisecond additions and all instances notify owner only on edits', () => {
+test('countdown IDs stay unique for same-millisecond additions and reactive watch tracks immutable ref updates', async () => {
+  assert.equal(useCountdown.length, 0)
   const scope = effectScope()
   let notifications = 0
-  scope.run(() => useCountdown({ onChange: () => notifications++ }))
+  scope.run(() => {
+    const { countdowns } = useCountdown()
+    watch(countdowns, () => { notifications++ }, { flush: 'sync' })
+  })
   const editor = useCountdown()
   editor.setCountdowns([])
+  notifications = 0
+  const beforeRef = editor.countdowns.value
   const now = Date.now
   Date.now = () => 42
   try {
     assert.equal(editor.addCountdown('one', '2027-01-01'), true)
+    assert.notEqual(editor.countdowns.value, beforeRef)
     assert.equal(editor.addCountdown('two', '2027-01-01'), true)
   } finally { Date.now = now }
   assert.notEqual(editor.countdowns.value[0].id, editor.countdowns.value[1].id)
   assert.equal(notifications, 2)
   editor.deleteCountdown(editor.countdowns.value[0].id)
-  assert.equal(notifications, 3)
-  editor.setCountdowns([])
   assert.equal(notifications, 3)
   scope.stop()
   editor.addCountdown('after unmount', '2027-01-01')

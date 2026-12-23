@@ -36,5 +36,11 @@ test('timer-paused music resumes but an explicit pause during break wins', () =>
     assert.equal(ap.plays, 1)
     assert.equal(ap.audio.paused, true)
     assert.equal(ap.audio.volume, 0.7)
+
+    ap.play()
+    api.fadeMusicOut(ap, 2, { immediate: true })
+    assert.equal(ap.audio.volume, 0)
+    ap.play()
+    assert.equal(ap.audio.volume, 0.7)
   } finally { api.cleanup(ap) }
 })

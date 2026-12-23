@@ -118,22 +118,34 @@ for (const code of ['unauthorized', 'invalid_content', 'persistence_failed', 'se
   })
 }
 
-test('failed drafts survive reload, stay user-scoped and persist dismissal', t => {
+test('failed drafts survive reload, stay user-scoped, retry with original clientId, and sanitize internal server errors', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   store.clear()
   const sent = []
   const outbox = createOutbox(sent)
   outbox.enqueue('[reply:m-1][sticker:5]', '上海')
-  outbox.handleSendError(sent[0].clientId, 'invalid_content', 'failed')
-  const reloaded = createOutbox([])
+  const originalId = sent[0].clientId
+  for (let i = 0; i < 3; i++) {
+    outbox.handleSendError(originalId, 'server_misconfigured', '聊天数据库未配置')
+    t.mock.timers.tick(2000)
+  }
+  const reloaded = createOutbox(sent)
   assert.equal(reloaded.failedDrafts.value[0].content, '[reply:m-1][sticker:5]')
   assert.equal(reloaded.failedDrafts.value[0].location, '上海')
+  assert.equal(reloaded.failedDrafts.value[0].error.includes('数据库'), false)
   assert.deepEqual(reloaded.pendingMessages.value, [])
   const otherUser = createOutbox([], { currentUserId: () => 'user-2' })
   assert.deepEqual(otherUser.failedDrafts.value, [])
-  otherUser.dismissFailed(sent[0].clientId)
+  assert.equal(otherUser.retryFailed(originalId), false)
+  otherUser.dismissFailed(originalId)
   assert.equal(createOutbox([]).failedDrafts.value.length, 1)
-  reloaded.dismissFailed(sent[0].clientId)
+
+  const countBeforeRetry = sent.length
+  assert.equal(reloaded.retryFailed(originalId), true)
+  assert.deepEqual(reloaded.failedDrafts.value, [])
+  assert.equal(sent.length, countBeforeRetry + 1)
+  assert.equal(sent.at(-1).clientId, originalId)
+  reloaded.confirm(originalId)
   assert.deepEqual(createOutbox([]).failedDrafts.value, [])
 })
 
