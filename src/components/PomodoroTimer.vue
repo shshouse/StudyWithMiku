@@ -298,7 +298,7 @@
                     <p class="user-profile-hint">修改后需要一定时间才显示</p>
                     <div class="sync-actions">
                       <button class="action-btn sync-btn" @click="manualSync" :disabled="syncStatus === 'syncing'">数据同步</button>
-                      <button class="action-btn logout-btn" @click="logout">退出登录</button>
+                      <button class="action-btn logout-btn" @click="handleLogout">退出登录</button>
                     </div>
                   </template>
                 </div>
@@ -343,6 +343,7 @@
                   :pending-messages="pendingMessages"
                   :failed-drafts="failedDrafts"
                   :dismiss-failed="dismissFailed"
+                  :retry-failed="retryFailed"
                   :current-user-id="getCurrentStudyUserId()"
                   :current-username="username"
                   :send-message="sendChatMessage"
@@ -455,6 +456,7 @@
     :pending-messages="pendingMessages"
     :failed-drafts="failedDrafts"
     :dismiss-failed="dismissFailed"
+    :retry-failed="retryFailed"
     :current-user-id="getCurrentStudyUserId()"
     :current-username="username"
     :send-message="sendChatMessage"
@@ -512,6 +514,7 @@
   import { useUserProfiles } from '../composables/useUserProfiles.js'
 import { extractPlaylistId } from '../utils/playlistId.js'
 import { replaceAPlayerSongs } from '../utils/aplayerReset.js'
+import { formatLocalDate, normalizeStudyDate, readStoredJson, writeStoredJson, removeStoredItem, isRecord } from '../utils/studyStorage.js'
 
 const UPDATE_READ_KEY = 'last_read_update'
 const PLAYLIST_READ_KEY = 'last_read_playlist'
@@ -543,13 +546,14 @@ const props = defineProps({
   }
 })
 
-const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
-const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
+const { token, username, userId, tokenUserChanged, previousTokenUserId, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
+const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, retryFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
 const { playlistId, platform, bitrate, loading: musicLoading, importProgress, lastImportStats, applyCustomPlaylist, refreshImportedPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, isImportPlatform, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
-const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, pushCalendar, fetchCalendar, pushAll } = useStudySync({
+const { syncStatus, lastSyncTime, resetBaseline, fetchRemoteData, syncOnLogin, fetchCalendar, syncCalendar, pushAll } = useStudySync({
   onDataMerged: (data) => applyRemoteData(data),
+  onCalendarMerged: (data) => setCalendarData(data),
 })
 const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown()
 const { crossfadeEnabled, toggleCrossfade, fadeMusicOut, fadeMusicIn, duckMusicForNotification } = useCrossfade()
@@ -640,26 +644,40 @@ const reLogin = () => {
 }
 
 let pushTimeout = null
+let pendingSync = false
+const accountDataReady = ref(true)
+let applyingRemote = false
 const withCountdownsSettings = () => ({ ...getPomodoroSettings(), countdowns: countdowns.value })
 const triggerSync = () => {
-  if (!isLoggedIn.value) return
+  if (!isLoggedIn.value || applyingRemote) return
+  if (!accountDataReady.value) {
+    pendingSync = true
+    return
+  }
   if (isLocalStudyOwnerMismatch()) return
+  pendingSync = false
   if (pushTimeout) clearTimeout(pushTimeout)
+  const owner = getCurrentStudyUserId()
   pushTimeout = setTimeout(() => {
+    if (!accountDataReady.value || owner !== getCurrentStudyUserId()) return
     pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
   }, 2000)
 }
 
 const manualSync = async () => {
-  if (!isLoggedIn.value) return
-  if (isLocalStudyOwnerMismatch()) return
+  if (!isLoggedIn.value || applyingRemote) return
+  if (!accountDataReady.value || isLocalStudyOwnerMismatch()) {
+    await loadAccountData()
+    return
+  }
   await pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
 }
 
-const applyRemoteData = (remote) => {
+const applyRemoteData = (remote, { markOwner = true } = {}) => {
   if (!remote) return
-  if (remote.stats) { Object.assign(studyStats, remote.stats); saveStats(false) }
-  if (remote.todos) { todos.value = remote.todos; saveTodos(false) }
+  applyingRemote = true
+  if (remote.stats) { Object.assign(studyStats, createDefaultStats(), remote.stats); rollStudyDay(); saveStats(false, { markOwner: false }) }
+  if (remote.todos) { todos.value = remote.todos; saveTodos(false, { markOwner: false }) }
   if (remote.settings) {
     const defaults = getDefaultPomodoroSettings()
     const settings = { ...defaults, ...remote.settings }
@@ -669,17 +687,27 @@ const applyRemoteData = (remote) => {
     pauseMusicDuringBreak.value = settings.pauseMusicDuringBreak
     hidePomodoroOnIdle.value = settings.hidePomodoroOnIdle
     showHitokoto.value = settings.showHitokoto
-    timerMode.value = settings.timerMode || 'pomodoro'
+    const nextMode = settings.timerMode || 'pomodoro'
+    if (isRunning.value && timerMode.value !== nextMode) pauseTimer()
+    timerMode.value = nextMode
     pomodoroCount.value = clampPomodoroCount(settings.pomodoroCount)
     countdownDuration.value = settings.countdownDuration || 10
-    if (Array.isArray(settings.countdowns)) setCountdowns(settings.countdowns)
-    timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : minToSec(focusDuration.value)
+    setCountdowns(Array.isArray(settings.countdowns) ? settings.countdowns : [])
+    notificationVolume.value = settings.notificationVolume ?? 0.6
+    saveNotificationVolume(notificationVolume.value)
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+    if (!isRunning.value) timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : getPhaseDuration(currentStatus.value)
   }
-  markLocalStudyOwner()
+  if (markOwner) markLocalStudyOwner()
+  nextTick(() => { applyingRemote = false })
 }
-const resetPomodoroSettings = () => {
+const resetPomodoroSettings = ({ persist = true } = {}) => {
+  const prevApplying = applyingRemote
+  applyingRemote = true
   const defaults = getDefaultPomodoroSettings()
-  savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  if (persist) {
+    savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  }
   focusDuration.value = defaults.focusDuration
   breakDuration.value = defaults.breakDuration
   pauseMusicDuringBreak.value = defaults.pauseMusicDuringBreak
@@ -687,6 +715,15 @@ const resetPomodoroSettings = () => {
   showHitokoto.value = defaults.showHitokoto
   timerMode.value = defaults.timerMode
   pomodoroCount.value = defaults.pomodoroCount
+  countdownDuration.value = defaults.countdownDuration
+  notificationVolume.value = defaults.notificationVolume
+  setCountdowns([], { persist })
+  if (persist) {
+    saveNotificationVolume(notificationVolume.value)
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+  }
+  if (!isRunning.value) timeLeft.value = minToSec(focusDuration.value)
+  if (!prevApplying) nextTick(() => { applyingRemote = false })
 }
 
 const inputPlaylistId = ref('')
@@ -695,7 +732,7 @@ const selectedBitrate = ref(bitrate.value)
 
 watch(selectedBitrate, async (newVal) => {
   const ok = await setBitrate(newVal)
-  if (!ok) return
+  if (ok !== true) return
   const ap = getAPlayerInstance()
   if (!ap || songs.value.length === 0) return
   const currentIndex = ap.list?.index ?? -1
@@ -729,12 +766,26 @@ watch(
 )
 
 const STUDY_DATA_OWNER_KEY = 'study_data_owner_id'
+const memoryUserStashes = new Map()
+let activeMemoryOwnerId = ''
+const clonePlain = (value) => JSON.parse(JSON.stringify(value))
+const userStashKey = (uid) => `study_user_stash_v1:${encodeURIComponent(uid)}`
 const getCurrentStudyUserId = () => userId.value || getTokenUserId(token.value)
-const getLocalStudyOwnerId = () => localStorage.getItem(STUDY_DATA_OWNER_KEY) || ''
+const getLocalStudyOwnerId = () => {
+  try { return localStorage.getItem(STUDY_DATA_OWNER_KEY) || activeMemoryOwnerId } catch { return activeMemoryOwnerId }
+}
 const markLocalStudyOwner = () => {
   const currentUserId = getCurrentStudyUserId()
-  if (currentUserId) localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId)
+  if (currentUserId) {
+    activeMemoryOwnerId = currentUserId
+    try { localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId) } catch (error) { console.warn('保存学习数据归属失败', error) }
+  }
 }
+const clearLocalStudyOwner = () => {
+  activeMemoryOwnerId = ''
+  removeStoredItem(STUDY_DATA_OWNER_KEY)
+}
+const canAutoMarkOwner = () => isLoggedIn.value && accountDataReady.value && !isLocalStudyOwnerMismatch()
 const isLocalStudyOwnerMismatch = () => {
   const currentUserId = getCurrentStudyUserId()
   const localOwnerId = getLocalStudyOwnerId()
@@ -773,8 +824,8 @@ const sortedTodos = computed(() => [
   ...todos.value.filter(t => !t.completed),
   ...todos.value.filter(t => t.completed),
 ])
-const saveTodos = (sync = true) => {
-  markLocalStudyOwner()
+const saveTodos = (sync = true, { markOwner = true } = {}) => {
+  if (markOwner && canAutoMarkOwner()) markLocalStudyOwner()
   try { localStorage.setItem(TODOS_KEY, JSON.stringify(todos.value)) } catch (e) { console.warn('保存待办失败', e) }
   if (sync) triggerSync()
 }
@@ -794,7 +845,7 @@ const addTodo = () => {
     showTodoTip(`最多添加 ${MAX_TODOS} 条待办`)
     return
   }
-  todos.value.unshift({ id: Date.now(), text, completed: false, pinned: false })
+  todos.value.unshift({ id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, completed: false, pinned: false })
   newTodoText.value = ''
   saveTodos()
 }
@@ -821,22 +872,13 @@ const deleteTodo = (id) => {
 }
 
 const STATS_KEY = 'study_stats'
-// 与日历共用的本地日期，避免两处各自格式化出现几天后互相不一致
-const pad2 = (value) => String(value).padStart(2, '0')
-const formatLocalDate = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
 const getToday = () => formatLocalDate(new Date())
-const normalizeStudyDate = (value) => {
-  if (typeof value !== 'string' || !value) return ''
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? '' : formatLocalDate(parsed)
-}
 const createDefaultStats = () => ({ totalStudyTime: 0, totalPomodoros: 0, todayStudyTime: 0, todayPomodoros: 0, lastDate: getToday() })
 const loadStats = () => {
   try {
     const saved = localStorage.getItem(STATS_KEY)
     if (saved) {
       const data = JSON.parse(saved)
-      // 旧版本把 lastDate 存成 toDateString 的文本，直接比较会让每个旧用户都被判定成跨天而清零
       data.lastDate = normalizeStudyDate(data.lastDate)
       if (data.lastDate !== getToday()) { data.todayStudyTime = 0; data.todayPomodoros = 0; data.lastDate = getToday(); localStorage.setItem(STATS_KEY, JSON.stringify(data)) }
       return data
@@ -845,24 +887,129 @@ const loadStats = () => {
   return createDefaultStats()
 }
 const studyStats = reactive(loadStats())
-const saveStats = (sync = true) => { markLocalStudyOwner(); localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)); if (sync) triggerSync() }
-const resetLocalStudyData = () => {
+const saveStats = (sync = true, { markOwner = true } = {}) => {
+  if (markOwner && canAutoMarkOwner()) markLocalStudyOwner()
+  try { localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)) } catch (error) { console.warn('保存学习统计失败', error) }
+  if (sync) triggerSync()
+}
+const resetLocalStudyData = ({ persist = true } = {}) => {
   Object.assign(studyStats, createDefaultStats())
   todos.value = []
-  saveStats(false)
-  saveTodos(false)
+  if (persist) {
+    saveStats(false, { markOwner: false })
+    saveTodos(false, { markOwner: false })
+  }
 }
-const backupLocalStudyData = () => {
-  try {
-    localStorage.setItem('study_owner_mismatch_backup', JSON.stringify({
-      ownerId: getLocalStudyOwnerId(),
-      currentUserId: getCurrentStudyUserId(),
-      stats: studyStats,
-      todos: todos.value,
-      calendar: getCalendarData(),
-      createdAt: new Date().toISOString(),
-    }))
-  } catch {}
+const stashUserStudyData = (targetOwner) => {
+  if (!targetOwner) return false
+  const snapshot = clonePlain({
+    stats: { ...studyStats },
+    todos: todos.value,
+    settings: withCountdownsSettings(),
+    calendar: getCalendarData(),
+  })
+  memoryUserStashes.set(targetOwner, snapshot)
+  return writeStoredJson(userStashKey(targetOwner), snapshot)
+}
+const readUserStudyStash = (targetOwner) => {
+  if (!targetOwner) return null
+  if (memoryUserStashes.has(targetOwner)) return clonePlain(memoryUserStashes.get(targetOwner))
+  return readStoredJson(userStashKey(targetOwner), null, isRecord)
+}
+const clearUserStudyStash = (targetOwner) => {
+  if (!targetOwner) return
+  memoryUserStashes.delete(targetOwner)
+  removeStoredItem(userStashKey(targetOwner))
+}
+const restoreUserStudyStash = (targetOwner, stash, { mergeGuest = false } = {}) => {
+  const guestStats = mergeGuest ? { ...studyStats } : null
+  const guestTodos = mergeGuest ? [...todos.value] : []
+  const guestCalendar = mergeGuest ? getCalendarData() : null
+
+  applyRemoteData({
+    stats: isRecord(stash.stats) ? stash.stats : createDefaultStats(),
+    todos: Array.isArray(stash.todos) ? stash.todos : [],
+    settings: isRecord(stash.settings) ? stash.settings : undefined,
+  }, { markOwner: false })
+
+  const nextLog = { ...(stash.calendar?.dailyLog || {}) }
+  const nextPlans = { ...(stash.calendar?.plans || {}) }
+
+  if (guestStats && (guestStats.totalStudyTime > 0 || guestStats.totalPomodoros > 0)) {
+    studyStats.totalStudyTime += guestStats.totalStudyTime || 0
+    studyStats.totalPomodoros += guestStats.totalPomodoros || 0
+    if (normalizeStudyDate(guestStats.lastDate) === studyStats.lastDate) {
+      studyStats.todayStudyTime += guestStats.todayStudyTime || 0
+      studyStats.todayPomodoros += guestStats.todayPomodoros || 0
+    }
+    saveStats(false, { markOwner: false })
+  }
+  if (guestTodos.length > 0) {
+    const existingIds = new Set(todos.value.map(item => item.id))
+    const extras = guestTodos.filter(item => item && !existingIds.has(item.id))
+    if (extras.length > 0) {
+      todos.value = [...extras, ...todos.value]
+      saveTodos(false, { markOwner: false })
+    }
+  }
+  if (guestCalendar) {
+    for (const [date, log] of Object.entries(guestCalendar.dailyLog || {})) {
+      if ((log?.studyTime || 0) > 0 || (log?.pomodoros || 0) > 0) {
+        const cur = nextLog[date] || { studyTime: 0, pomodoros: 0 }
+        nextLog[date] = {
+          studyTime: (cur.studyTime || 0) + (log.studyTime || 0),
+          pomodoros: (cur.pomodoros || 0) + (log.pomodoros || 0),
+        }
+      }
+    }
+    for (const [date, list] of Object.entries(guestCalendar.plans || {})) {
+      if (Array.isArray(list) && list.length > 0) {
+        const cur = Array.isArray(nextPlans[date]) ? nextPlans[date] : []
+        const seen = new Set(cur.map(item => item?.id))
+        const extras = list.filter(item => item && !seen.has(item.id))
+        if (extras.length > 0) nextPlans[date] = [...cur, ...extras]
+      }
+    }
+  }
+  setCalendarData({ dailyLog: nextLog, plans: nextPlans })
+  if (targetOwner) {
+    activeMemoryOwnerId = targetOwner
+    let ownerPersisted = false
+    try {
+      localStorage.setItem(STUDY_DATA_OWNER_KEY, targetOwner)
+      ownerPersisted = localStorage.getItem(STUDY_DATA_OWNER_KEY) === targetOwner
+    } catch {
+      ownerPersisted = false
+    }
+    if (ownerPersisted) {
+      clearUserStudyStash(targetOwner)
+    }
+  }
+}
+const clearActiveWorkspace = ({ clearStorage = true } = {}) => {
+  activeMemoryOwnerId = ''
+  if (clearStorage) clearLocalStudyOwner()
+  resetLocalStudyData({ persist: clearStorage })
+  resetPomodoroSettings({ persist: clearStorage })
+  setCalendarData({ dailyLog: {}, plans: {} }, { persist: clearStorage })
+}
+const handleLogout = async () => {
+  accountLoad++
+  inFlightLoadPromise = null
+  inFlightLoadOwner = ''
+  pendingSync = false
+  if (pushTimeout) {
+    clearTimeout(pushTimeout)
+    pushTimeout = null
+  }
+  if (isRunning.value) pauseTimer()
+  const previousOwner = getLocalStudyOwnerId()
+  accountDataReady.value = false
+  if (previousOwner) {
+    const persisted = stashUserStudyData(previousOwner)
+    clearActiveWorkspace({ clearStorage: persisted })
+  }
+  await logout()
 }
 // 页面常驻跨过午夜时，本地“今日”不会自己归零；每次累加前按真实日期校正一次
 const rollStudyDay = () => {
@@ -943,7 +1090,7 @@ const applyPlaylist = async () => {
     addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
   }
 }
-const resetPlaylist = async () => { inputPlaylistId.value = ''; await resetToLocal(); refreshPlayerList() }
+const resetPlaylist = async () => { inputPlaylistId.value = ''; if (await resetToLocal()) refreshPlayerList() }
 const applyRecommendPlaylist = async (item) => {
   const ok = await applyCustomPlaylist(item.platform, item.playlistId)
   if (ok === null) return
@@ -1128,6 +1275,8 @@ let phaseEndTime = null
 let lastRecordedTimeLeft = 0
 let hitokotoInterval = null
 let wasMusicPlayingBeforeBreak = false
+let resumingVisibility = false
+let hiddenSince = document.visibilityState === 'hidden' ? Date.now() : null
 const isPageVisible = () => typeof document==='undefined'||document.visibilityState==='visible'
 const getPhaseDuration = (status = currentStatus.value) => {
   if (status === STATUS.FOCUS) return minToSec(focusDuration.value)
@@ -1153,7 +1302,7 @@ const shouldRecordFocus = () => timerMode.value === 'countdown' || (timerMode.va
 const clearScheduledTick = () => {
   if (timer) { clearTimeout(timer); timer = null }
 }
-const shouldApplyImmediateAudioTransition = (completedAt) => !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
+const shouldApplyImmediateAudioTransition = (completedAt) => resumingVisibility || !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
 const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
   const ap = getAPlayerInstance()
   const immediate = shouldApplyImmediateAudioTransition(completedAt)
@@ -1167,19 +1316,19 @@ const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
     return
   }
   if (pauseMusicDuringBreak.value && wasMusicPlayingBeforeBreak && ap) {
-    fadeMusicIn(ap, null, 2, { immediate })
+    fadeMusicIn(ap, null, 2, { immediate, resumeFromBreak: true })
   }
   wasMusicPlayingBeforeBreak = false
 }
 const notifyPhaseComplete = (completedStatus, completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   const statusTextMap = { [STATUS.FOCUS]: '专注', [STATUS.BREAK]: '休息', [STATUS.LONG_BREAK]: '长休' }
   const alertMsg = `${statusTextMap[completedStatus]}已完成！`
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('番茄钟', { body: alertMsg, icon: '/favicon.ico' }) } catch(e) {}
 }
 const notifyCountdownComplete = (completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('倒计时', { body: '倒计时结束了！', icon: '/favicon.ico' }) } catch(e) {}
 }
@@ -1198,18 +1347,13 @@ const moveToNextPhase = (completedStatus, completedAt) => {
   timeLeft.value = getPhaseDuration(currentStatus.value)
   lastRecordedTimeLeft = timeLeft.value
   phaseEndTime = completedAt + timeLeft.value * 1000
-  updateMusicForPhaseTransition(completedStatus, completedAt)
 }
+
 
 watch(focusDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value === STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(STATUS.FOCUS); savePomodoroSettings(newVal, breakDuration.value, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch(breakDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value !== STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(currentStatus.value); savePomodoroSettings(focusDuration.value, newVal, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch([pauseMusicDuringBreak], () => { saveCurrentMusicPauseSettings(); triggerSync() })
-watch(hidePomodoroOnIdle, (newVal) => {
-  if (newVal) {
-    document.addEventListener('mousemove', handleGlobalMouseMove)
-  } else {
-    document.removeEventListener('mousemove', handleGlobalMouseMove)
-  }
+watch(hidePomodoroOnIdle, () => {
   saveCurrentMusicPauseSettings()
   triggerSync()
 })
@@ -1233,7 +1377,8 @@ watch(countdownDuration, (v) => {
   saveTimerSettings(timerMode.value, pomodoroCount.value, v)
   triggerSync()
 })
-watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value) })
+watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value); triggerSync() })
+watch(countdowns, () => { triggerSync() })
 
 const setHitokoto = async () => {
   currentHitokoto.value = getRandomQuote()
@@ -1332,6 +1477,7 @@ const timerUpdate = () => {
   }
 
   const now = Date.now()
+  const statusBefore = currentStatus.value
   const completedPhases = []
   let guard = 0
 
@@ -1349,9 +1495,12 @@ const timerUpdate = () => {
 
   if (completedPhases.length > 0) {
     const lastCompletion = completedPhases[completedPhases.length - 1]
-    const shouldNotify = completedPhases.length === 1
-      ? true
-      : !isPageVisible()
+    const wasFocus = statusBefore === STATUS.FOCUS
+    const isFocus = currentStatus.value === STATUS.FOCUS
+    if (wasFocus !== isFocus) {
+      updateMusicForPhaseTransition(wasFocus ? STATUS.FOCUS : STATUS.BREAK, lastCompletion.completedAt)
+    }
+    const shouldNotify = !resumingVisibility && completedPhases.length === 1
     if (shouldNotify) notifyPhaseComplete(lastCompletion.completedStatus, lastCompletion.completedAt)
   }
 
@@ -1504,71 +1653,91 @@ onMounted(() => {
   detectGeo()
 })
 
-onMounted(async () => {
-  if (isLoggedIn.value && !isTokenExpired()) {
+let accountLoad = 0
+let inFlightLoadOwner = ''
+let inFlightLoadPromise = null
+const loadAccountData = () => {
+  if (!isLoggedIn.value || isTokenExpired()) return Promise.resolve()
+  const owner = getCurrentStudyUserId()
+  if (inFlightLoadPromise && inFlightLoadOwner === owner && !isLocalStudyOwnerMismatch()) {
+    return inFlightLoadPromise
+  }
+  const request = ++accountLoad
+  inFlightLoadOwner = owner
+  const stillCurrent = () => request === accountLoad && owner === getCurrentStudyUserId() && isLoggedIn.value
+  const task = (async () => {
     try {
+      accountDataReady.value = false
       if (isLocalStudyOwnerMismatch()) {
-        backupLocalStudyData()
         if (pushTimeout) {
           clearTimeout(pushTimeout)
           pushTimeout = null
         }
-        const [remoteData, remoteCalendar] = await Promise.all([fetchRemoteData(), fetchCalendar()])
-        if (remoteData) {
-          applyRemoteData(remoteData)
-          if (!remoteData.settings) resetPomodoroSettings()
-        } else {
-          resetLocalStudyData()
-          resetPomodoroSettings()
+        if (isRunning.value) pauseTimer()
+        const previousOwner = getLocalStudyOwnerId() || previousTokenUserId.value
+        let stashPersisted = true
+        if (previousOwner && previousOwner !== owner) {
+          stashPersisted = stashUserStudyData(previousOwner)
+        } else if (!previousOwner && (studyStats.totalStudyTime > 0 || studyStats.totalPomodoros > 0 || todos.value.length > 0)) {
+          stashPersisted = writeStoredJson('study_unowned_mismatch_backup_v1', clonePlain({
+            stats: { ...studyStats },
+            todos: todos.value,
+            settings: withCountdownsSettings(),
+            calendar: getCalendarData(),
+          }))
         }
-        setCalendarData(remoteCalendar)
-        markLocalStudyOwner()
+        clearActiveWorkspace({ clearStorage: stashPersisted })
         clearTokenUserChanged()
-      } else {
-        if (!getLocalStudyOwnerId()) markLocalStudyOwner()
-        const { autoMerged, applyRemote } = await syncOnLogin(studyStats, todos.value, withCountdownsSettings())
-        if (applyRemote) applyRemoteData(applyRemote)
-        if (autoMerged) triggerSyncToast()
+      }
 
-        const remoteCalendar = await fetchCalendar()
-        const local = getCalendarData()
-        const allDates = new Set([...Object.keys(remoteCalendar.dailyLog || {}), ...Object.keys(local.dailyLog || {})])
-        const mergedLog = {}
-        for (const date of allDates) {
-          const r = remoteCalendar.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          const l = local.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          mergedLog[date] = {
-            studyTime: Math.max(r.studyTime || 0, l.studyTime || 0),
-            pomodoros: Math.max(r.pomodoros || 0, l.pomodoros || 0),
-          }
-        }
-        const allPlanDates = new Set([...Object.keys(remoteCalendar.plans || {}), ...Object.keys(local.plans || {})])
-        const mergedPlans = {}
-        for (const date of allPlanDates) {
-          const seen = new Set()
-          mergedPlans[date] = []
-          for (const plan of [...(local.plans?.[date] || []), ...(remoteCalendar.plans?.[date] || [])]) {
-            const key = plan?.id ?? JSON.stringify(plan)
-            if (!seen.has(key)) {
-              seen.add(key)
-              mergedPlans[date].push(plan)
-            }
-          }
-        }
-        setCalendarData({ dailyLog: mergedLog, plans: mergedPlans })
-        await pushCalendar(mergedLog, mergedPlans)
+      const localOwner = getLocalStudyOwnerId()
+      const stash = readUserStudyStash(owner)
+      if (stash) {
+        restoreUserStudyStash(owner, stash, { mergeGuest: !localOwner })
+      } else if (!localOwner) {
+        resetBaseline?.()
+      }
+
+      const { autoMerged, applyRemote } = await syncOnLogin(studyStats, todos.value, withCountdownsSettings())
+      if (!stillCurrent()) return
+      if (applyRemote) applyRemoteData(applyRemote, { markOwner: false })
+      if (autoMerged) triggerSyncToast()
+      const mergedCalendar = await syncCalendar(getCalendarData())
+      if (!stillCurrent()) return
+      setCalendarData(mergedCalendar)
+      markLocalStudyOwner()
+      clearUserStudyStash(owner)
+      clearTokenUserChanged()
+      accountDataReady.value = true
+      await nextTick()
+      if (pendingSync && stillCurrent() && accountDataReady.value) {
+        pendingSync = false
+        triggerSync()
       }
     } catch (error) {
       console.error('Study sync skipped:', error)
+    } finally {
+      if (inFlightLoadPromise === task) {
+        inFlightLoadPromise = null
+        inFlightLoadOwner = ''
+      }
     }
-  }
-
+  })()
+  inFlightLoadPromise = task
+  return task
+}
+watch(userId, () => {
+  if (isLoggedIn.value) loadAccountData()
+  else { accountLoad++; inFlightLoadPromise = null; inFlightLoadOwner = ''; pendingSync = false; accountDataReady.value = false; clearTimeout(pushTimeout) }
+}, { flush: 'sync' })
+onMounted(async () => {
   setHitokoto()
   showHitokotoAnimation.value = true
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
   timeInterval = setInterval(() => { currentTime.value = new Date() }, 1000)
   hitokotoInterval = setInterval(rotateHitokoto, 5 * 60 * 1000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  await loadAccountData()
 })
 onUnmounted(() => {
   clearScheduledTick()
@@ -1576,12 +1745,20 @@ onUnmounted(() => {
   if (hitokotoInterval) clearInterval(hitokotoInterval)
   if (syncToastTimer) { clearTimeout(syncToastTimer); syncToastTimer = null }
   if (todoTipTimer) clearTimeout(todoTipTimer)
+  clearTimeout(pushTimeout)
+  accountLoad++
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 const handleVisibilityChange = () => {
-  if (document.visibilityState === 'visible' && isRunning.value) {
-    timerUpdate()
+  if (document.visibilityState === 'hidden') {
+    hiddenSince = Date.now()
+    return
   }
+  if (isRunning.value) {
+    resumingVisibility = hiddenSince !== null
+    try { timerUpdate() } finally { resumingVisibility = false }
+  }
+  hiddenSince = null
 }
 </script>
 

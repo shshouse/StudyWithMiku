@@ -1,3 +1,6 @@
+import { normalizeStudyDate } from '../utils/studyStorage.js'
+import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
+
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 const clone = (value) => {
@@ -19,14 +22,14 @@ export function deepEqual(left, right) {
     return false
 }
 
-const mergeValue = (base, local, remote) => {
+const mergeValue = (base, local, remote, preferRemote = false) => {
     if (deepEqual(local, base)) return clone(remote)
     if (deepEqual(remote, base)) return clone(local)
-    if (isObject(local) && isObject(remote)) return mergeObject(base, local, remote)
-    return clone(local)
+    if (isObject(local) && isObject(remote)) return mergeObject(base, local, remote, preferRemote)
+    return clone(preferRemote ? remote : local)
 }
 
-const mergeObject = (base, local, remote) => {
+const mergeObject = (base, local, remote, preferRemote = false) => {
     const baseObject = isObject(base) ? base : {}
     const localObject = isObject(local) ? local : {}
     const remoteObject = isObject(remote) ? remote : {}
@@ -54,22 +57,13 @@ const mergeObject = (base, local, remote) => {
             continue
         }
 
-        result[key] = mergeValue(baseValue, localValue, remoteValue)
+        result[key] = mergeValue(baseValue, localValue, remoteValue, preferRemote)
     }
 
     return result
 }
 
 const numberOrNull = (value) => typeof value === 'number' && Number.isFinite(value) ? value : null
-
-const pad2 = (value) => String(value).padStart(2, '0')
-const normalizeDate = (value) => {
-    if (typeof value !== 'string' || !value) return ''
-    const parsed = new Date(value)
-    return Number.isNaN(parsed.getTime())
-        ? ''
-        : `${parsed.getFullYear()}-${pad2(parsed.getMonth() + 1)}-${pad2(parsed.getDate())}`
-}
 
 const mergeStats = (base, local, remote) => {
     if (!isObject(remote)) return clone(local)
@@ -89,10 +83,9 @@ const mergeStats = (base, local, remote) => {
         }
     }
 
-    // 旧版本把日期存成 toDateString 文本，云端和本地可能混着两种格式，先归一再比较
-    const localDate = normalizeDate(local.lastDate)
-    const remoteDate = normalizeDate(remote.lastDate)
-    const baseDate = normalizeDate(baseStats.lastDate)
+    const localDate = normalizeStudyDate(local.lastDate)
+    const remoteDate = normalizeStudyDate(remote.lastDate)
+    const baseDate = normalizeStudyDate(baseStats.lastDate)
     const latestDate = localDate > remoteDate ? localDate : remoteDate
     if (latestDate) result.lastDate = latestDate
 
@@ -103,8 +96,8 @@ const mergeStats = (base, local, remote) => {
 
         if (localDate === remoteDate) {
             const baseValue = numberOrNull(baseStats[key])
-            result[key] = baseDate === localDate && baseValue !== null
-                ? remoteValue + Math.max(0, localValue - baseValue)
+            result[key] = isObject(base)
+                ? remoteValue + Math.max(0, localValue - (baseDate === localDate ? (baseValue ?? 0) : 0))
                 : Math.max(localValue, remoteValue)
         } else if (localDate > remoteDate) {
             result[key] = localValue
@@ -128,7 +121,7 @@ const byId = (items) => {
     return result
 }
 
-const mergeTodos = (base, local, remote) => {
+const mergeTodos = (base, local, remote, preferRemote = false) => {
     if (!Array.isArray(remote)) return clone(local)
     if (!Array.isArray(local)) return clone(remote)
 
@@ -157,9 +150,31 @@ const mergeTodos = (base, local, remote) => {
             continue
         }
 
-        result.push(mergeValue(baseItem, localItem, remoteItem))
+        result.push(mergeValue(baseItem, localItem, remoteItem, preferRemote))
     }
 
+    return result
+}
+
+const mergeSettings = (base, local, remote) => {
+    const hasBase = base !== undefined && base !== null
+    if (!hasBase && !isObject(remote)) {
+        return isObject(local) ? clone(local) : {}
+    }
+    const effectiveBase = hasBase ? base : { ...getDefaultPomodoroSettings(), countdowns: [] }
+    const preferRemote = !hasBase
+    const result = mergeValue(effectiveBase, local, remote, preferRemote)
+    const hasCountdownInput = hasBase
+        ? (Array.isArray(local?.countdowns) || Array.isArray(remote?.countdowns))
+        : ((Array.isArray(local?.countdowns) && local.countdowns.length > 0) || Array.isArray(remote?.countdowns))
+    if (isObject(result) && hasCountdownInput) {
+        result.countdowns = mergeTodos(
+            hasBase ? base?.countdowns : undefined,
+            local?.countdowns ?? [],
+            remote?.countdowns ?? [],
+            preferRemote,
+        )
+    }
     return result
 }
 
@@ -167,8 +182,37 @@ export function mergeStudyData(base, local, remote) {
     return {
         stats: mergeStats(base?.stats, local?.stats, remote?.stats),
         todos: mergeTodos(base?.todos, local?.todos, remote?.todos),
-        settings: mergeValue(base?.settings, local?.settings, remote?.settings),
+        settings: mergeSettings(base?.settings, local?.settings, remote?.settings),
     }
+}
+
+export function mergeCalendarData(base, local, remote) {
+    const dailyLog = {}
+    const dates = new Set([...Object.keys(local?.dailyLog ?? {}), ...Object.keys(remote?.dailyLog ?? {})])
+    for (const date of dates) {
+        const localLog = local?.dailyLog?.[date] ?? {}
+        const remoteLog = remote?.dailyLog?.[date] ?? {}
+        const baseLog = base?.dailyLog?.[date]
+        const entry = {}
+        for (const key of ['studyTime', 'pomodoros']) {
+            const l = numberOrNull(localLog[key]) ?? 0
+            const r = numberOrNull(remoteLog[key]) ?? 0
+            const b = base ? (numberOrNull(baseLog?.[key]) ?? 0) : null
+            entry[key] = b === null ? Math.max(l, r) : r + Math.max(0, l - b)
+        }
+        if (entry.studyTime > 0 || entry.pomodoros > 0) {
+            dailyLog[date] = entry
+        }
+    }
+    const plans = {}
+    const planDates = new Set([...Object.keys(local?.plans ?? {}), ...Object.keys(remote?.plans ?? {})])
+    for (const date of planDates) {
+        const mergedPlans = mergeTodos(base?.plans?.[date], local?.plans?.[date] ?? [], remote?.plans?.[date] ?? [])
+        if (mergedPlans.length > 0) {
+            plans[date] = mergedPlans
+        }
+    }
+    return { dailyLog, plans }
 }
 
 const normalizeCalendarDay = (calendar, date) => {

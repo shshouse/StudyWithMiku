@@ -193,7 +193,7 @@ export const useMusic = () => {
   const resetToLocal = async () => {
     setPlatform('netease')
     resetPlaylistId()
-    await loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
+    return loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
   }
 
   return {

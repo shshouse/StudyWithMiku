@@ -1,49 +1,45 @@
 import { ref } from 'vue'
+import { readStoredJson, writeStoredJson, isDateKey, isRecord } from '../utils/studyStorage.js'
 
 const COUNTDOWN_KEY = 'study_countdowns'
 const MAX_COUNT = 20
+let sequence = 0
+const fallbackPrefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
 
-const load = () => {
-  try {
-    const saved = localStorage.getItem(COUNTDOWN_KEY)
-    const list = saved ? JSON.parse(saved) : []
-    return Array.isArray(list) ? list.filter(c => c && c.id && c.title && c.date).slice(0, MAX_COUNT) : []
-  } catch { return [] }
-}
+const sanitize = list => Array.isArray(list) ? list.filter(c => isRecord(c) &&
+  (typeof c.id === 'string' || typeof c.id === 'number') && String(c.id) &&
+  typeof c.title === 'string' && c.title.trim() && isDateKey(c.date)).slice(0, MAX_COUNT) : []
 
-const countdowns = ref(load())
-
-const persist = () => {
-  try { localStorage.setItem(COUNTDOWN_KEY, JSON.stringify(countdowns.value)) } catch {}
-}
+const countdowns = ref(sanitize(readStoredJson(COUNTDOWN_KEY, [])))
+const persist = () => writeStoredJson(COUNTDOWN_KEY, countdowns.value)
+const createId = () => globalThis.crypto?.randomUUID?.() ?? `${fallbackPrefix}-${++sequence}`
 
 export const getCountdownDays = (dateStr) => {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateStr))) return null
+  if (!isDateKey(dateStr)) return null
   const [y, m, d] = dateStr.split('-').map(Number)
-  const target = new Date(y, m - 1, d)
   const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  return Math.round((target - today) / 86400000)
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000)
 }
 
 export function useCountdown() {
   const addCountdown = (title, date) => {
-    if (!title.trim() || !date) return false
+    if (typeof title !== 'string' || !title.trim() || !isDateKey(date)) return false
     if (countdowns.value.length >= MAX_COUNT) return false
-    countdowns.value.push({ id: Date.now(), title: title.trim(), date })
+    countdowns.value = [...countdowns.value, { id: createId(), title: title.trim(), date }]
     persist()
     return true
   }
 
   const deleteCountdown = (id) => {
-    countdowns.value = countdowns.value.filter(c => c.id !== id)
+    const next = countdowns.value.filter(c => c.id !== id)
+    if (next.length === countdowns.value.length) return
+    countdowns.value = next
     persist()
   }
 
-  const setCountdowns = (list) => {
-    if (!Array.isArray(list)) return
-    countdowns.value = list.filter(c => c && c.id && c.title && c.date).slice(0, MAX_COUNT)
-    persist()
+  const setCountdowns = (list, { persist: shouldPersist = true } = {}) => {
+    countdowns.value = sanitize(list)
+    if (shouldPersist) persist()
   }
 
   return { countdowns, addCountdown, deleteCountdown, setCountdowns, MAX_COUNT }

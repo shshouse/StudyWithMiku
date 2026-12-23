@@ -1,7 +1,12 @@
 import { computed, ref } from 'vue'
 
-// 发出前先写入本地队列，收到服务端确认后才移除。刷新、断线、重连都不会丢。
-// 每条消息带一个本地生成的 clientId，服务端用它去重，重复补发不会产生两条。
+const INTERNAL_TERMS_RE = /接口|字段|缓存|同步|数据库|权限策略/
+const sanitizeErrorText = (code, message) => {
+  if (code === 'unauthorized') return '请重新登录后发送'
+  if (code === 'persistence_failed' || code === 'server_misconfigured') return '发送失败'
+  if (message && !INTERNAL_TERMS_RE.test(message)) return message
+  return '发送失败'
+}
 
 const STORAGE_KEY = 'chat_outbox_v1'
 const ACK_TIMEOUT_MS = 10000
@@ -24,7 +29,7 @@ const loadEntries = () => {
   }
   if (!Array.isArray(stored)) return []
   return stored
-    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string' && !item.failed)
+    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string')
     .map(item => ({
       clientId: item.clientId,
       userId: String(item.userId || ''),
@@ -32,12 +37,16 @@ const loadEntries = () => {
       location: String(item.location || ''),
       createdAt: Number(item.createdAt) || Date.now(),
       attempts: Number(item.attempts) || 0,
+      failed: !!item.failed,
+      error: String(item.error || ''),
     }))
 }
 
 export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, send }) {
-  const entries = ref(loadEntries())
-  const failedDrafts = ref([])
+  const stored = loadEntries()
+  const entries = ref(stored.filter(item => !item.failed))
+  const failedEntries = ref(stored.filter(item => item.failed))
+  const failedDrafts = computed(() => failedEntries.value.filter(item => item.userId === currentUserId()))
   const inFlightId = ref('')
 
   let ackTimer = null
@@ -45,7 +54,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const persist = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify([...entries.value, ...failedEntries.value]))
     } catch {
     }
   }
@@ -69,17 +78,33 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const failEntry = (entry, message) => {
     entries.value = entries.value.filter(item => item.clientId !== entry.clientId)
+    failedEntries.value = [...failedEntries.value, { ...entry, failed: true, error: message }]
     persist()
-    failedDrafts.value = [...failedDrafts.value, {
-      clientId: entry.clientId,
-      content: entry.content,
-      location: entry.location,
-      error: message,
-    }]
+    scheduleFlush(SEND_PACE_MS)
   }
 
   const dismissFailed = (clientId) => {
-    failedDrafts.value = failedDrafts.value.filter(item => item.clientId !== clientId)
+    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId || item.userId !== currentUserId())
+    persist()
+  }
+
+  const retryFailed = (clientId) => {
+    if (!clientId || !canSend()) return false
+    const userId = currentUserId()
+    const draft = failedEntries.value.find(item => item.clientId === clientId && item.userId === userId)
+    if (!draft) return false
+    failedEntries.value = failedEntries.value.filter(item => !(item.clientId === clientId && item.userId === userId))
+    entries.value = [...entries.value, {
+      clientId: draft.clientId,
+      userId: draft.userId,
+      content: draft.content,
+      location: draft.location,
+      createdAt: Date.now(),
+      attempts: 0,
+    }]
+    persist()
+    flush()
+    return true
   }
 
   const pendingMessages = computed(() => {
@@ -132,18 +157,21 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       if (inFlightId.value !== entry.clientId) return
       inFlightId.value = ''
       if (!canSend()) return
-      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时，请重试')
+      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时')
       else flush()
     }, ACK_TIMEOUT_MS)
   }
 
   const confirm = (clientId) => {
     if (!clientId) return null
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
-    const entry = entries.value.find(item => item.clientId === clientId)
+    const entry = findEntry(clientId) || failedEntries.value.find(item => item.clientId === clientId)
     if (!entry) return null
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
     entries.value = entries.value.filter(item => item.clientId !== clientId)
+    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId)
     persist()
     scheduleFlush(SEND_PACE_MS)
     return entry
@@ -154,8 +182,10 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     const entry = findEntry(clientId)
     if (!entry) return false
 
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
 
     if (code === 'rate_limited') {
       scheduleFlush(SEND_PACE_MS)
@@ -163,7 +193,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     }
 
     if (code === 'unauthorized') {
-      failEntry(entry, message || '请重新登录后发送')
+      failEntry(entry, sanitizeErrorText(code, message))
       return true
     }
 
@@ -173,7 +203,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       return true
     }
 
-    failEntry(entry, message || '发送失败，请重试')
+    failEntry(entry, sanitizeErrorText(code, message))
     return true
   }
 
@@ -213,6 +243,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     enqueue,
     confirm,
     dismissFailed,
+    retryFailed,
     handleSendError,
     handleReady,
     handleDisconnect,
