@@ -285,7 +285,6 @@ const beginEndFade = (ap, nextIndex, durationMs) => {
 
   const startVolume = main.volume
   const target = userTargetVolume(ap)
-  // 与旧实现相同的 easeInOutQuad 曲线，听感不变
   animate(durationMs, (progress) => {
     const eased = progress < 0.5
       ? 2 * progress * progress
@@ -405,7 +404,6 @@ const interceptTrigger = (ap) => {
   ap._mikuCrossfadeTrigger = original
   ap.events.trigger = (event, data) => {
     if (event === 'ended' && !isIdle()) {
-      // 结尾淡化的交接由过渡自己完成；切歌途中歌曲结束则直接交给切换
       if (fade.phase === 'fade') handoff(ap)
       return
     }

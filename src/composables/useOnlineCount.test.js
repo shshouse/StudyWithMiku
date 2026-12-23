@@ -16,8 +16,8 @@ const mountChat = t => {
   const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const savedSocket = Object.getOwnPropertyDescriptor(globalThis, 'WebSocket')
   t.after(() => {
-    Object.defineProperty(globalThis, 'localStorage', savedStorage)
-    Object.defineProperty(globalThis, 'WebSocket', savedSocket)
+    savedStorage ? Object.defineProperty(globalThis, 'localStorage', savedStorage) : delete globalThis.localStorage
+    savedSocket ? Object.defineProperty(globalThis, 'WebSocket', savedSocket) : delete globalThis.WebSocket
   })
   const store = new Map()
   globalThis.localStorage = { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value) }

@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build && npm run copy-assets",
     "preview": "vite preview",
-    "test": "node --test workers/online-counter.test.js src/composables/*.test.js src/components/*.test.js src/data/*.test.js src/services/*.test.js src/utils/*.test.js",
+    "test": "node --test workers/*.test.js src/composables/*.test.js src/components/*.test.js src/data/*.test.js src/services/*.test.js src/utils/*.test.js",
     "copy-assets": "copyfiles -u 1 public/**/* dist/",
     "deploy:worker": "wrangler deploy --config wrangler-worker.toml",
     "d1:create": "wrangler d1 create study-with-miku",
@@ -24,7 +24,7 @@
     "@vitejs/plugin-vue": "^6.0.10",
     "copyfiles": "^2.4.1",
     "music-metadata": "^11.16.0",
-    "vite": "^8.3.5",
+    "vite": "^8.4.4",
     "vite-plugin-pwa": "^1.3.0",
     "wrangler": "^4.53.0"
   }

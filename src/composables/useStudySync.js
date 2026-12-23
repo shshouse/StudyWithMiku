@@ -15,7 +15,6 @@ export function useStudySync({ onDataMerged, onCalendarMerged } = {}) {
     syncStatus,
     lastSyncTime,
   })
-  // Invalidate in-flight requests immediately, including A -> B -> A switches.
   const stop = watch([auth.userId, auth.isLoggedIn], () => client.selectUser(), { flush: 'sync' })
   if (getCurrentScope()) onScopeDispose(stop)
   return client

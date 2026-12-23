@@ -181,7 +181,6 @@ export function mergeStudyData(base, local, remote) {
     }
 }
 
-// The API's calendar format stays unchanged; the acknowledged snapshot lives only locally.
 export function mergeCalendarData(base, local, remote) {
     const dailyLog = {}
     const dates = new Set([...Object.keys(local?.dailyLog ?? {}), ...Object.keys(remote?.dailyLog ?? {})])
@@ -203,4 +202,69 @@ export function mergeCalendarData(base, local, remote) {
         plans[date] = mergeTodos(base?.plans?.[date], local?.plans?.[date] ?? [], remote?.plans?.[date] ?? [])
     }
     return { dailyLog, plans }
+}
+
+const normalizeCalendarDay = (calendar, date) => {
+    const log = calendar?.dailyLog?.[date]
+    const studyTime = Number(log?.studyTime) || 0
+    const pomodoros = Number(log?.pomodoros) || 0
+    const plans = Array.isArray(calendar?.plans?.[date]) ? calendar.plans[date] : []
+    return { studyTime, pomodoros, plans }
+}
+
+const isEmptyCalendarDay = (day) =>
+    day.studyTime === 0 && day.pomodoros === 0 && day.plans.length === 0
+
+export function diffCalendarData(base, next) {
+    const nextDates = new Set([
+        ...Object.keys(next?.dailyLog || {}),
+        ...Object.keys(next?.plans || {}),
+    ])
+    const baseDates = new Set([
+        ...Object.keys(base?.dailyLog || {}),
+        ...Object.keys(base?.plans || {}),
+    ])
+    const allDates = new Set([...baseDates, ...nextDates])
+
+    const dailyLog = {}
+    const plans = {}
+    const deleteDates = []
+
+    for (const date of allDates) {
+        const nextDay = normalizeCalendarDay(next, date)
+        if (!base) {
+            if (isEmptyCalendarDay(nextDay)) continue
+            if (nextDay.studyTime > 0 || nextDay.pomodoros > 0) {
+                dailyLog[date] = { studyTime: nextDay.studyTime, pomodoros: nextDay.pomodoros }
+            }
+            if (nextDay.plans.length > 0) {
+                plans[date] = clone(nextDay.plans)
+            }
+            continue
+        }
+
+        const prevDay = normalizeCalendarDay(base, date)
+        if (deepEqual(prevDay, nextDay)) continue
+
+        if (isEmptyCalendarDay(nextDay)) {
+            if (!isEmptyCalendarDay(prevDay)) deleteDates.push(date)
+            continue
+        }
+
+        dailyLog[date] = { studyTime: nextDay.studyTime, pomodoros: nextDay.pomodoros }
+        plans[date] = clone(nextDay.plans)
+    }
+
+    const hasChanges = Object.keys(dailyLog).length > 0
+        || Object.keys(plans).length > 0
+        || deleteDates.length > 0
+
+    return {
+        hasChanges,
+        payload: {
+            ...(Object.keys(dailyLog).length > 0 ? { dailyLog } : {}),
+            ...(Object.keys(plans).length > 0 ? { plans } : {}),
+            ...(deleteDates.length > 0 ? { deleteDates } : {}),
+        },
+    }
 }

@@ -156,7 +156,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             const incoming = Array.isArray(data.messages)
               ? data.messages.map(normalizeChatMessage).filter(Boolean)
               : []
-            // Keep the newest window. At capacity, stop requesting pages that would be discarded.
             messages.value = dedupAndSort([...incoming, ...messages.value]).slice(-MAX_MESSAGES)
             hasMoreHistory.value = !!data.hasMore && messages.value.length < MAX_MESSAGES
             isLoadingHistory.value = false
@@ -166,8 +165,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             const incoming = Array.isArray(data.messages)
               ? data.messages.map(normalizeChatMessage).filter(Boolean)
               : []
-            // Prepend older messages, dedup against current list
-            // Keep the newest window. At capacity, stop requesting pages that would be discarded.
             messages.value = dedupAndSort([...incoming, ...messages.value]).slice(-MAX_MESSAGES)
             hasMoreHistory.value = !!data.hasMore && messages.value.length < MAX_MESSAGES
             isLoadingHistory.value = false
@@ -208,7 +205,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             } else {
               chatError.value = data.message || '连接异常'
             }
-            // Release the loading lock so the user can retry/scroll again
             if (data.code === 'rate_limited' && pendingLoadCursor !== null) {
               isLoadingHistory.value = false
               pendingLoadCursor = null

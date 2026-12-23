@@ -225,8 +225,9 @@
                 <div class="setting-group setting-group-row">
                   <label>歌单ID</label>
                   <input type="text" v-model="inputPlaylistId" placeholder="歌单ID 或分享链接" class="playlist-id-input" @keyup.enter="applyPlaylist"/>
-                  <button class="action-btn apply-btn" @click="applyPlaylist">获取</button>
+                  <button class="action-btn apply-btn" :disabled="musicLoading" @click="applyPlaylist">获取</button>
                 </div>
+                <div v-if="importProgress" class="import-progress">匹配中 {{ importProgress.done }}/{{ importProgress.total }}</div>
                 <div class="playlist-actions">
                   <button class="action-btn song-send-btn" @click="shareCurrentSong" :disabled="!isAuthenticated" title="分享当前正在播放的歌曲到聊天室">分享当前歌曲</button>
                   <button class="action-btn reset-playlist-btn" @click="resetPlaylist">默认歌单</button>
@@ -244,6 +245,7 @@
                         </span>
                         <span class="recommend-id-text">ID: {{ item.playlistId }}</span>
                       </button>
+                      <button v-if="isImportPlatform(item.platform)" class="rematch-btn" :disabled="musicLoading" @click.stop="rematchCustomItem(item)">重新匹配</button>
                       <button class="remove-btn" :class="{ confirming: confirmingKey === keyOf(item) }" @click.stop="removeCustomItem(item)">{{ confirmingKey === keyOf(item) ? '确认删除' : '删除' }}</button>
                     </div>
                   </div>
@@ -509,6 +511,7 @@
   import { useCalendar } from '../composables/useCalendar.js'
   import { useUserProfiles } from '../composables/useUserProfiles.js'
 import { extractPlaylistId } from '../utils/playlistId.js'
+import { replaceAPlayerSongs } from '../utils/aplayerReset.js'
 
 const UPDATE_READ_KEY = 'last_read_update'
 const PLAYLIST_READ_KEY = 'last_read_playlist'
@@ -544,7 +547,7 @@ const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, l
 const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
-const { playlistId, platform, bitrate, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
+const { playlistId, platform, bitrate, loading: musicLoading, importProgress, lastImportStats, applyCustomPlaylist, refreshImportedPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, isImportPlatform, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
 const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, fetchCalendar, syncCalendar, pushAll } = useStudySync({
   onDataMerged: (data) => applyRemoteData(data),
   onCalendarMerged: (data) => setCalendarData(data),
@@ -710,22 +713,17 @@ const inputPlaylistId = ref('')
 const selectedPlatform = ref(platform.value)
 const selectedBitrate = ref(bitrate.value)
 
-let bitrateChange = 0
 watch(selectedBitrate, async (newVal) => {
-  const request = ++bitrateChange
+  const ok = await setBitrate(newVal)
+  if (ok !== true) return
   const ap = getAPlayerInstance()
-  const currentIndex = ap ? ap.list.index : -1
-  const isPlaying = ap ? !ap.paused : false
-  const loaded = await setBitrate(newVal)
-  if (loaded !== true || request !== bitrateChange) return
-  const currentPlayer = getAPlayerInstance()
-  if (!currentPlayer || !songs.value.length) return
-  currentPlayer.list.clear()
-  currentPlayer.list.add(songs.value)
-  if (currentIndex >= 0 && currentIndex < songs.value.length) {
-    currentPlayer.list.switch(currentIndex)
-    if (isPlaying) currentPlayer.play()
-  }
+  if (!ap || songs.value.length === 0) return
+  const currentIndex = ap.list?.index ?? -1
+  const wasPlaying = !ap.paused
+  replaceAPlayerSongs(ap, songs.value, {
+    switchIndex: currentIndex >= 0 && currentIndex < songs.value.length ? currentIndex : 0,
+    autoPlay: wasPlaying,
+  })
 })
 const currentTab = ref('pomodoro')
 const currentHitokoto = ref({ text: '', source: '' })
@@ -906,15 +904,41 @@ const addPomodoro = () => { rollStudyDay(); studyStats.totalPomodoros++; studySt
 const resetStats = () => { studyStats.totalStudyTime = 0; studyStats.totalPomodoros = 0; studyStats.todayStudyTime = 0; studyStats.todayPomodoros = 0; studyStats.lastDate = getToday(); saveStats() }
 const formatStudyTime = (seconds) => { const h = Math.floor(seconds / 3600); const m = Math.floor((seconds % 3600) / 60); return h > 0 ? `${h}小时${m}分钟` : `${m}分钟` }
 
-const refreshPlayerList = () => { const ap = getAPlayerInstance(); if (ap) { ap.list.clear(); ap.list.add(songs.value) } }
+const refreshPlayerList = () => {
+  replaceAPlayerSongs(getAPlayerInstance(), songs.value)
+}
+
+const showImportFailureToast = (err) => {
+  if (err === 'bili_unavailable') {
+    triggerSyncToastText('收藏夹无法访问', '请确认收藏夹已设为公开')
+  } else if (err === 'not_found') {
+    triggerSyncToastText('未找到该歌单', '请确认链接有效且已公开')
+  } else if (err === 'meting_unavailable' || err === 'service_unavailable') {
+    triggerSyncToastText('歌单暂时无法加载', '请稍后重试')
+  } else {
+    triggerSyncToastText('未找到可播放的歌曲', '')
+  }
+}
+
+const showImportSuccessToast = (stats) => {
+  if (!stats) return
+  triggerSyncToastText(
+    `已导入 ${stats.matched}/${stats.total} 首`,
+    stats.truncated ? `最多导入前 ${stats.total} 首` : ''
+  )
+}
+
 const applyPlaylist = async () => {
   const raw = inputPlaylistId.value.trim()
   if (!raw) return
 
-  // 允许直接粘贴整条分享链接：自动抠出歌单 ID，并按域名把平台选对
   const parsed = extractPlaylistId(raw)
   if (!parsed.id) {
-    triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
+    if (parsed.platform === 'bilibili') {
+      triggerSyncToastText('请粘贴收藏夹完整链接', '不支持 b23.tv 短链')
+    } else {
+      triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
+    }
     return
   }
   if (parsed.platform && parsed.platform !== selectedPlatform.value) {
@@ -924,22 +948,55 @@ const applyPlaylist = async () => {
 
   const id = parsed.id
   const p = selectedPlatform.value
-  const ok = await applyCustomPlaylist(p, id)
+  const isImported = isImportPlatform(p)
+
+  const ok = await applyCustomPlaylist(p, id, { syncTracks: isImported })
   if (ok === null) return
-  if (!ok) { triggerSyncToastText('歌单加载失败', '检查一下歌单ID是否正确'); return }
+  if (!ok) {
+    if (isImported) {
+      showImportFailureToast(lastImportStats.value?.error || '')
+    } else {
+      triggerSyncToastText('歌单加载失败', '检查一下歌单ID是否正确')
+    }
+    return
+  }
   refreshPlayerList()
   const existing = customPlaylists.value.find(x => x.platform === p && x.playlistId === id)
-  addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
+  if (isImported) {
+    const stats = lastImportStats.value
+    showImportSuccessToast(stats)
+    addCustomPlaylist(p, id, stats?.name || '')
+  } else {
+    addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
+  }
 }
 const resetPlaylist = async () => { inputPlaylistId.value = ''; if (await resetToLocal()) refreshPlayerList() }
 const applyRecommendPlaylist = async (item) => {
   const ok = await applyCustomPlaylist(item.platform, item.playlistId)
-  if (ok !== true) return
+  if (ok === null) return
+  if (!ok) {
+    triggerSyncToastText('歌单加载失败', '')
+    return
+  }
   refreshPlayerList()
 }
 const applyCustomItem = (item) => {
   selectedPlatform.value = item.platform; inputPlaylistId.value = item.playlistId
   return applyRecommendPlaylist(item)
+}
+const rematchCustomItem = async (item) => {
+  selectedPlatform.value = item.platform
+  inputPlaylistId.value = item.playlistId
+  const ok = await refreshImportedPlaylist(item.platform, item.playlistId)
+  if (ok === null) return
+  if (!ok) {
+    showImportFailureToast(lastImportStats.value?.error || '')
+    return
+  }
+  refreshPlayerList()
+  const stats = lastImportStats.value
+  showImportSuccessToast(stats)
+  if (stats?.name) addCustomPlaylist(item.platform, item.playlistId, stats.name)
 }
 
 const keyOf = (item) => item.platform + '_' + item.playlistId
@@ -960,6 +1017,10 @@ const removeCustomItem = (item) => {
 }
 
 const shareCurrentSong = () => {
+  if (isImportPlatform(platform.value)) {
+    triggerSyncToastText('该歌单暂不支持分享', '')
+    return
+  }
   const ap = getAPlayerInstance()
   if (!ap) return
   const index = ap.list?.index ?? 0
@@ -1002,6 +1063,10 @@ const findSongIndex = (list, songIndex, songName) => {
 
 const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, songIndex, name } = {}) => {
   if (!targetPlatform || !targetId || !Number.isFinite(songIndex)) return
+  if (isImportPlatform(targetPlatform)) {
+    triggerSyncToastText('该歌单暂不支持分享', '')
+    return
+  }
   if (!PLATFORMS.some(p => p.value === targetPlatform)) {
     triggerSyncToastText('不支持的音乐平台', '')
     return
@@ -1021,18 +1086,19 @@ const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, 
     triggerSyncToastText('歌单不可用', '')
     return
   }
-  ap.list.clear()
-  ap.list.add(songs.value)
-  ap.list.switch(findSongIndex(songs.value, songIndex, name))
-  ap.play()
+  replaceAPlayerSongs(ap, songs.value, {
+    switchIndex: findSongIndex(songs.value, songIndex, name),
+    autoPlay: true,
+  })
 }
 const getPlaylistUrl = (platform, id) => {
   const urls = {
     netease: `https://music.163.com/#/playlist?id=${id}`,
     tencent: `https://y.qq.com/n/ryqq/playlist/${id}`,
+    spotify: `https://open.spotify.com/playlist/${id}`,
     kugou: `https://www.kugou.com/yy/special/single/${id}.html`,
     kuwo: `http://www.kuwo.cn/playlist_detail/${id}`,
-    bilibili: `https://www.bilibili.com/audio/am${id}`
+    bilibili: `https://www.bilibili.com/medialist/detail/ml${id}`
   }
   return urls[platform] || '#'
 }
@@ -1965,6 +2031,9 @@ const handleVisibilityChange = () => {
 .remove-btn { flex-shrink: 0; background: none; border: none; color: rgba(255, 255, 255, 0.4); font-size: 0.75rem; cursor: pointer; padding: 0.2rem 0.4rem; border-radius: 4px; transition: all 0.2s ease; }
 .remove-btn:hover { color: rgba(255, 120, 120, 0.9); background: rgba(255, 80, 80, 0.12); }
 .remove-btn.confirming { color: rgba(255, 140, 140, 0.95); background: rgba(255, 80, 80, 0.2); }
+.rematch-btn { flex-shrink: 0; background: none; border: none; color: rgba(57, 197, 187, 0.75); font-size: 0.75rem; cursor: pointer; padding: 0.2rem 0.4rem; border-radius: 4px; transition: all 0.2s ease; }
+.rematch-btn:hover { color: rgba(57, 197, 187, 1); background: rgba(57, 197, 187, 0.12); }
+.import-progress { font-size: 0.8rem; color: rgba(57, 197, 187, 0.9); margin: -0.4rem 0 0.8rem; text-align: left; font-variant-numeric: tabular-nums; }
 .recommend-id-text { font-size: 0.75rem; color: rgba(255, 255, 255, 0.5); font-variant-numeric: tabular-nums; }
 /* 我的歌单：单列行，窄面板下 ID 与删除不再换行 */
 .recommend-list.custom-list { display: flex; flex-direction: column; gap: 0.6rem; }

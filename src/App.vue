@@ -46,6 +46,7 @@ import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useFullscreen } from '@vueuse/core'
 import 'aplayer/dist/APlayer.min.css'
 import { setAPlayerInstance, setHoveringUI, isHoveringUI } from './utils/eventBus.js'
+import { isListSwitchSuppressed, installAPlayerErrorGuard } from './utils/aplayerReset.js'
 import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
 import { getVideoIndex, saveVideoIndex, getMusicIndex, saveMusicIndex } from './utils/userSettings.js'
@@ -205,7 +206,7 @@ const switchVideo = () => {
 
 const aplayer = ref(null)
 const aplayerInitialized = ref(false)
-const { songs, loadSongs, loading } = useMusic()
+const { songs, loadSongs, loading, invalidateActiveImportSession } = useMusic()
 const { setupCrossfade, cleanup: cleanupCrossfade } = useCrossfade()
 
 const audioErrorToast = ref('')
@@ -350,7 +351,6 @@ const onVideoStalled = (slotIndex) => {
   }, 5000)
 }
 
-// 监听显示/隐藏状态变化
 watch(showControls, (newValue) => {
   if (aplayer.value && aplayerInitialized.value) {
     const playerElement = document.getElementById('aplayer')
@@ -405,13 +405,13 @@ onMounted(() => {
     })
 
     aplayer.value.on('listswitch', (e) => {
+      if (isListSwitchSuppressed(aplayer.value)) return
       saveMusicIndex(e.index)
       syncMediaSession(true)
     })
-    aplayer.value.on('error', () => {
-      const ap = aplayer.value
-      if (!ap) return
-      showAudioErrorToast('当前歌曲加载失败，正在尝试下一首…')
+    installAPlayerErrorGuard(aplayer.value, {
+      onErrorToast: showAudioErrorToast,
+      onCircuitBreak: invalidateActiveImportSession,
     })
     aplayer.value.on('noticeshow', () => {
       const noticeEl = document.querySelector('#aplayer .aplayer-notice')
@@ -460,7 +460,6 @@ onMounted(() => {
       }, 50)
     }
     
-    // 设置播放器样式（opacity 等 loadSongs 完成后再显示，避免空壳）
     const playerElement = document.getElementById('aplayer')
     if (playerElement) {
       playerElement.style.transition = 'opacity 0.3s ease'
@@ -482,7 +481,13 @@ onMounted(() => {
     setupCrossfade(aplayer.value, () => syncMediaSession(true))
     syncMediaSession(true)
 
+    const revealPlayer = () => {
+      if (playerElement) playerElement.style.opacity = '1'
+    }
+    const revealTimer = setTimeout(revealPlayer, 1200)
+
     loadSongs().then((loaded) => {
+      clearTimeout(revealTimer)
       if (!aplayer.value) return
       if (loaded === true && aplayer.value.list.audios.length === 0 && songs.value.length > 0) {
         aplayer.value.list.add(songs.value)
@@ -491,8 +496,7 @@ onMounted(() => {
         }
         syncMediaSession(true)
       }
-      // 歌单加载完成（含失败/空）后再显示 APlayer，避免空壳
-      if (playerElement) playerElement.style.opacity = '1'
+      revealPlayer()
     })
 
     if (!savedSettings.lrcShow) {

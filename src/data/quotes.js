@@ -25,7 +25,7 @@ export const quotesList = [
   { text: '我可以告诉你当年我也一样郁闷吗', source: '马晨/舒欢' },//by spring
   { text: '梦想还是要有的，不然哪天喝多了你跟人聊啥', source: 'チョウモ' },//by チョウモ
   { text: '在隆冬，我终于知道，我身上有一个不可战胜的夏天', source: '加缪' },//by 克鲁尼
-  { text: '为学日益，为道日损', source: '加缪' },//by 克鲁尼
+  { text: '为学日益，为道日损', source: '老子' },//by 克鲁尼
   { text: '人生而自由,却无不在枷锁之中', source: '卢梭' },//by 克鲁尼
   { text: '我一点一点的开垦着将我困住的沼泽,我无穷无尽地裂变自己', source: '加缪' },//by 克鲁尼
   { text: '破山中贼易, 破心中贼难', source: '加缪' },//by 克鲁尼
