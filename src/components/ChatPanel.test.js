@@ -7,7 +7,6 @@ import * as stickers from '../data/stickers.js'
 import * as musicShare from '../data/musicShare.js'
 import * as replies from '../data/replyMessage.js'
 
-// Compile the real setup script; a minimal renderer avoids a browser dependency.
 const source = readFileSync(new URL('./ChatPanel.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
 const script = compileScript(descriptor, { id: 'chat-panel-test', genDefaultAs: '__component' }).content

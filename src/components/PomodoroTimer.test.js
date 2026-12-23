@@ -251,7 +251,6 @@ test('manual sync retries account loading after a transient network failure', as
     console.error = () => {}
     await f.state.loadAccountData()
     assert.equal(f.state.accountDataReady.value, false)
-    // Retry must reach the network path, even while readiness is false.
     let attempted = false
     console.error = () => { attempted = true }
     await f.state.manualSync()

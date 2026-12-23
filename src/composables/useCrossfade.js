@@ -554,8 +554,7 @@ const setupCrossfade = (ap, onSync) => {
   interceptTrigger(ap)
   interceptSetAudio(ap)
   interceptVolume(ap)
-  // APlayer does not emit another pause event when already paused. Intercept
-  // explicit pause calls too, so a user's choice during a break wins.
+  // APlayer 已处于暂停态时调用 ap.pause() 不会再次触发 pause 事件，需直接拦截方法调用。
   if (!ap._mikuBreakPause) {
     const originalPause = ap.pause.bind(ap)
     ap._mikuBreakPause = originalPause

@@ -556,7 +556,6 @@ const recomputeUnreadFromLastSeen = () => {
     return
   }
   const idx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
-  // A stored anchor can fall outside the bounded history window.
   unreadCount.value = idx === -1 ? msgs.length : Math.max(0, msgs.length - 1 - idx)
 }
 
@@ -784,7 +783,6 @@ watch(
         const oldIds = new Set(oldList.map(message => message.id))
         const previousNewest = oldList[oldList.length - 1]
         const newestTime = previousNewest ? new Date(previousNewest.createdAt).getTime() : -Infinity
-        // At the 500-message cap the length stays constant as new messages arrive.
         unreadCount.value += newList.filter(message => !oldIds.has(message.id)
           && new Date(message.createdAt).getTime() >= newestTime).length
       }

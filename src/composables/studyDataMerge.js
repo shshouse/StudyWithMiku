@@ -83,7 +83,6 @@ const mergeStats = (base, local, remote) => {
         }
     }
 
-    // 历史记录可能存为 Date.prototype.toDateString 文本，需先统一为本地 YYYY-MM-DD 再比较。
     const localDate = normalizeStudyDate(local.lastDate)
     const remoteDate = normalizeStudyDate(remote.lastDate)
     const baseDate = normalizeStudyDate(baseStats.lastDate)

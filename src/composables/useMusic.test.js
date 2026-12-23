@@ -21,7 +21,7 @@ let sequence = 0
 async function fixture() {
   const values = new Map()
   globalThis.localStorage = { getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, String(v)) }
-  return (await import(dataModule(source + `\n// fixture ${sequence++}`))).useMusic()
+  return (await import(dataModule(source + `\nexport const __fixtureId = ${sequence++};`))).useMusic()
 }
 
 test('stale initial playlist returns null and cannot overwrite a later choice', async () => {

@@ -870,7 +870,6 @@ const loadStats = () => {
     const saved = localStorage.getItem(STATS_KEY)
     if (saved) {
       const data = JSON.parse(saved)
-      // 历史记录可能存为 Date.prototype.toDateString 文本，需先统一为本地 YYYY-MM-DD 再比较。
       data.lastDate = normalizeStudyDate(data.lastDate)
       if (data.lastDate !== getToday()) { data.todayStudyTime = 0; data.todayPomodoros = 0; data.lastDate = getToday(); localStorage.setItem(STATS_KEY, JSON.stringify(data)) }
       return data

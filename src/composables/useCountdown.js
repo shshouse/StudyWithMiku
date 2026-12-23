@@ -18,7 +18,6 @@ export const getCountdownDays = (dateStr) => {
   if (!isDateKey(dateStr)) return null
   const [y, m, d] = dateStr.split('-').map(Number)
   const today = new Date()
-  // 用 UTC 日序号相减可避开夏令时切换导致的 23/25 小时跨日误差。
   return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000)
 }
 

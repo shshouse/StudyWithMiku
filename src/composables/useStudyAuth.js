@@ -113,7 +113,6 @@ export function useStudyAuth() {
 
     const logout = async () => {
         const logoutToken = token.value
-        // Clear local identity immediately, including when the network is offline or hangs.
         token.value = ''
         username.value = ''
         userId.value = ''

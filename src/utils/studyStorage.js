@@ -39,6 +39,7 @@ export const isDateKey = value => {
   return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
 }
 
+// 存量统计记录中的日期可能是 Date.prototype.toDateString 文本。
 export const normalizeStudyDate = value => {
   if (typeof value !== 'string' || !value) return ''
   if (isDateKey(value)) return value

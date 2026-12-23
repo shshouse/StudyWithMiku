@@ -19,7 +19,6 @@ const mockFetch = (handlers) => {
 }
 
 test.beforeEach(() => {
-  // Node 26 exposes sessionStorage too; don't let one case reuse another's cache.
   const values = new Map()
   globalThis.sessionStorage = {
     getItem: key => values.get(key) ?? null,
