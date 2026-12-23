@@ -1,5 +1,6 @@
 import { ref } from 'vue'
-import { readStoredJson, writeStoredJson, isDateKey, isRecord } from '../utils/studyStorage.js'
+import { readStoredJson, writeStoredJson, isRecord } from '../utils/storage.js'
+import { isDateKey } from '../utils/date.js'
 
 const COUNTDOWN_KEY = 'study_countdowns'
 const MAX_COUNT = 20

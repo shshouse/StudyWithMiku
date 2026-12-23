@@ -1,8 +1,28 @@
 import { ref, computed } from 'vue'
-import { readStoredJson, writeStoredJson, sanitizeDailyLog, sanitizePlans, formatLocalDate } from '../utils/studyStorage.js'
+import { isRecord, readStoredJson, writeStoredJson } from '../utils/storage.js'
+import { formatLocalDate, isDateKey } from '../utils/date.js'
 
 const CALENDAR_KEY = 'study_calendar'
 const DAILY_LOG_KEY = 'study_daily_log'
+const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+export function sanitizeDailyLog(value) {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value)
+    .filter(([date, log]) => isDateKey(date) && isRecord(log))
+    .map(([date, log]) => [date, {
+      studyTime: nonnegative(log.studyTime) ? log.studyTime : 0,
+      pomodoros: nonnegative(log.pomodoros) ? log.pomodoros : 0,
+    }]))
+}
+
+export function sanitizePlans(value) {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value)
+    .filter(([date, plans]) => isDateKey(date) && Array.isArray(plans))
+    .map(([date, plans]) => [date, plans.filter(plan => isRecord(plan) &&
+      (typeof plan.id === 'string' || typeof plan.id === 'number') && typeof plan.text === 'string')]))
+}
 
 const formatDate = (date) => formatLocalDate(date)
 

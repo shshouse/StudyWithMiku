@@ -4,13 +4,18 @@ import { readFile } from 'node:fs/promises'
 import { parse, compileScript } from '@vue/compiler-sfc'
 import * as vue from 'vue'
 import * as settings from '../utils/userSettings.js'
-import * as studyStorage from '../utils/studyStorage.js'
+import * as storageUtils from '../utils/storage.js'
+import * as dateUtils from '../utils/date.js'
+import * as studyWorkspace from '../composables/useStudyWorkspace.js'
 
 const filename = new URL('./PomodoroTimer.vue', import.meta.url)
 const { descriptor } = parse(await readFile(filename, 'utf8'))
 const compiled = compileScript(descriptor, { id: 'timer-regression' }).content
 
 function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChanged = false, prevTokenUser = '' } = {}) {
+  const savedGlobals = Object.fromEntries(
+    ['localStorage', 'document', 'window', 'Audio'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+  )
   const values = new Map()
   globalThis.localStorage = {
     getItem: key => values.get(key) ?? null,
@@ -38,7 +43,9 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   const modules = {
     vue: { ...vue, onMounted: fn => mounted.push(fn), onUnmounted() {} },
     '../utils/userSettings.js': settings,
-    '../utils/studyStorage.js': studyStorage,
+    '../utils/storage.js': storageUtils,
+    '../utils/date.js': dateUtils,
+    '../composables/useStudyWorkspace.js': studyWorkspace,
     '../composables/useStudyAuth.js': {
       useStudyAuth: () => ({
         token: authToken,
@@ -96,6 +103,14 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   const component = new Function(...Object.keys(bindings), code)(...Object.values(bindings))
   const scope = vue.effectScope()
   const state = scope.run(() => component.setup({}, { expose() {} }))
+  const origStop = scope.stop.bind(scope)
+  scope.stop = () => {
+    origStop()
+    for (const [name, desc] of Object.entries(savedGlobals)) {
+      if (desc) Object.defineProperty(globalThis, name, desc)
+      else delete globalThis[name]
+    }
+  }
   return { state, values, calls, mounted, scope, countdowns, authLoggedIn, authUserId, authToken, getCalendar: () => calendar }
 }
 

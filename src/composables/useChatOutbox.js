@@ -1,11 +1,11 @@
 import { computed, ref } from 'vue'
 
 const INTERNAL_TERMS_RE = /接口|字段|缓存|同步|数据库|权限策略/
-const sanitizeErrorText = (code, message) => {
+export const sanitizeChatErrorText = (code, message, fallback = '发送失败') => {
   if (code === 'unauthorized') return '请重新登录后发送'
-  if (code === 'persistence_failed' || code === 'server_misconfigured') return '发送失败'
+  if (code === 'persistence_failed' || code === 'server_misconfigured') return fallback
   if (message && !INTERNAL_TERMS_RE.test(message)) return message
-  return '发送失败'
+  return fallback
 }
 
 const STORAGE_KEY = 'chat_outbox_v1'
@@ -193,7 +193,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     }
 
     if (code === 'unauthorized') {
-      failEntry(entry, sanitizeErrorText(code, message))
+      failEntry(entry, sanitizeChatErrorText(code, message))
       return true
     }
 
@@ -203,7 +203,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       return true
     }
 
-    failEntry(entry, sanitizeErrorText(code, message))
+    failEntry(entry, sanitizeChatErrorText(code, message))
     return true
   }
 

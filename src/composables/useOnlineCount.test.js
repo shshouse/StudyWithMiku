@@ -80,4 +80,8 @@ test('outbox-owned send error populates failedDrafts without duplicating into ch
   assert.equal(chat.retryFailed(sentChat.clientId), true)
   assert.equal(chat.failedDrafts.value.length, 0)
   assert.equal(socket.sent.at(-1).clientId, sentChat.clientId)
+
+  socket.receive({ type: 'error', code: 'server_misconfigured', message: '聊天数据库未配置' })
+  assert.equal(chat.chatError.value.includes('数据库'), false)
+  assert.equal(chat.chatError.value, '连接异常')
 })

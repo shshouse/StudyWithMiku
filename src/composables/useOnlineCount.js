@@ -1,5 +1,5 @@
 import { ref, onMounted, onUnmounted, watch, unref } from 'vue'
-import { useChatOutbox } from './useChatOutbox.js'
+import { useChatOutbox, sanitizeChatErrorText } from './useChatOutbox.js'
 
 const HISTORY_PAGE_SIZE = 50
 const MAX_MESSAGES = 500
@@ -202,7 +202,7 @@ export function useOnlineCount(wsUrl, options = {}) {
             if (ownedByOutbox) {
               if (data.code === 'unauthorized') updateAuth()
             } else {
-              chatError.value = data.message || '连接异常'
+              chatError.value = sanitizeChatErrorText(data.code, data.message, '连接异常')
             }
             if (data.code === 'rate_limited' && pendingLoadCursor !== null) {
               isLoadingHistory.value = false

@@ -1,7 +1,6 @@
-import { normalizeStudyDate } from '../utils/studyStorage.js'
+import { normalizeStudyDate } from '../utils/date.js'
+import { isRecord as isObject } from '../utils/storage.js'
 import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
-
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
 
 const clone = (value) => {
     if (value === undefined) return undefined
@@ -258,7 +257,7 @@ export function diffCalendarData(base, next) {
         if (deepEqual(prevDay, nextDay)) continue
 
         if (isEmptyCalendarDay(nextDay)) {
-            if (!isEmptyCalendarDay(prevDay)) deleteDates.push(date)
+            deleteDates.push(date)
             continue
         }
 

@@ -1,6 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+const savedDoc = Object.getOwnPropertyDescriptor(globalThis, 'document')
+test.after(() => {
+  savedStorage ? Object.defineProperty(globalThis, 'localStorage', savedStorage) : delete globalThis.localStorage
+  savedDoc ? Object.defineProperty(globalThis, 'document', savedDoc) : delete globalThis.document
+})
 globalThis.localStorage = { getItem: () => null, setItem() {} }
 const { useCrossfade } = await import('./useCrossfade.js')
 globalThis.document = { visibilityState: 'visible' }

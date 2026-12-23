@@ -192,18 +192,20 @@ test('pushCalendar skips network when unchanged and sends incremental diff with 
   assert.equal(Object.hasOwn(afterEdit.plans, '2026-11-09'), false)
 })
 
-test('quota failure during baseline acknowledge evicts stale baseline to prevent double-counting on reload', async () => {
+test('quota failure during calendar baseline acknowledge preserves valid data baseline', async () => {
   const remote = server(120), storage = memory()
   const c = client(remote, storage)
   await login(c, 120)
-  storage.setItem = () => { throw new Error('QuotaExceededError') }
-  assert.equal(await c.pushData(stats(180), [], {}), true)
-  assert.equal(remote.data.stats.totalStudyTime, 180)
 
+  const origSetItem = storage.setItem
+  storage.setItem = () => { throw new Error('QuotaExceededError') }
+  await c.syncCalendar(calendar(180))
+  storage.setItem = origSetItem
+
+  remote.data = { ...data(240), revision: 2 }
   const reloaded = client(remote, storage)
-  const afterReload = await login(reloaded, 180)
-  assert.equal(afterReload.applyRemote.stats.totalStudyTime, 180)
-  assert.equal(remote.data.stats.totalStudyTime, 180)
+  const merged = await login(reloaded, 180)
+  assert.equal(merged.applyRemote.stats.totalStudyTime, 300)
 })
 
 test('failed fetch does not advance durable baseline or perform writes', async () => {

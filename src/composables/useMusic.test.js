@@ -17,6 +17,11 @@ const source = (await readFile(url, 'utf8'))
   .replace("from '../services/meting.js'", `from '${service}'`)
   .replace("from '../services/playlistImport.js'", `from '${new URL('../services/playlistImport.js', url)}'`)
   .replace("from '../data/localSongs.js'", `from '${new URL('../data/localSongs.js', url)}'`)
+const savedStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+test.after(() => {
+  savedStorage ? Object.defineProperty(globalThis, 'localStorage', savedStorage) : delete globalThis.localStorage
+  delete globalThis.__musicTestFetch
+})
 let sequence = 0
 async function fixture() {
   const values = new Map()
