@@ -23,7 +23,8 @@ export const STICKER_FILES = {
   21: 'gif',
 }
 
-export const STICKER_ORDER = [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]
+// STICKER_FILES 保留已下架贴纸以兼容历史聊天记录渲染；STICKER_ORDER 仅列出面板可选贴纸。
+export const STICKER_ORDER = [1,2,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]
 
 export const STICKER_IDS = [...new Set(STICKER_ORDER)].filter(id => STICKER_FILES[id])
 export const STICKER_PATTERN = /^\[sticker:(\d+)\]$/

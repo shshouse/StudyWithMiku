@@ -4,13 +4,16 @@ import { existsSync } from 'node:fs'
 import { STICKER_FILES, STICKER_IDS, buildStickerMessage, getStickerId, getStickerUrl } from './stickers.js'
 import { recommendPlaylists, LATEST_PLAYLIST_VERSION } from './playlists.js'
 
-test('every available sticker is selectable, round-trips and has a local asset', () => {
-  assert.deepEqual([...STICKER_IDS].sort((a, b) => a - b), Object.keys(STICKER_FILES).map(Number))
-  for (const id of STICKER_IDS) {
-    assert.equal(getStickerId(buildStickerMessage(id)), id)
+test('selectable stickers round-trip while retired stickers stay hidden from picker but still render in history', () => {
+  for (const id of Object.keys(STICKER_FILES).map(Number)) {
+    assert.equal(getStickerId(`[sticker:${id}]`), id)
     assert.equal(existsSync(new URL(`../../public${getStickerUrl(id)}`, import.meta.url)), true)
   }
-  assert.equal(buildStickerMessage(5), '[sticker:5]')
+  for (const id of STICKER_IDS) {
+    assert.equal(getStickerId(buildStickerMessage(id)), id)
+  }
+  assert.equal(STICKER_IDS.includes(5), false)
+  assert.equal(buildStickerMessage(5), '')
 })
 
 test('recommended playlists have unique platform/ID pairs and a content-derived version', () => {
