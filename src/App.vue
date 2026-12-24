@@ -50,6 +50,7 @@ import { isListSwitchSuppressed, installAPlayerErrorGuard } from './utils/aplaye
 import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
 import { getVideoIndex, saveVideoIndex, getMusicIndex, saveMusicIndex } from './utils/userSettings.js'
+import { installPlaylistSearch } from './utils/playlistSearch.js'
 import PomodoroTimer from './components/PomodoroTimer.vue'
 
 const APLAYER_SETTINGS_KEY = 'aplayer_settings'
@@ -403,6 +404,9 @@ onMounted(() => {
       listMaxHeight: '200px',
       width: '300px'
     })
+
+    // 在 APlayer 的播放列表顶部加一个「歌单内搜索」输入框
+    installPlaylistSearch(aplayer.value)
 
     aplayer.value.on('listswitch', (e) => {
       if (isListSwitchSuppressed(aplayer.value)) return
@@ -882,6 +886,64 @@ onUnmounted(() => {
 #aplayer.lrc-only .aplayer-lrc {
   opacity: 1 !important;
   transition: opacity 0.3s ease;
+}
+
+/* 歌单搜索栏（插在 APlayer 播放列表顶部，由 utils/playlistSearch.js 注入） */
+.miku-playlist-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 36px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  background: #fff;
+  border-bottom: 1px solid #e9e9e9;
+  cursor: default;
+}
+
+.miku-playlist-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  box-sizing: border-box;
+  border: 1px solid #ddd;
+  border-radius: 12px;
+  background: #f7f7f7;
+  color: #333;
+  font-size: 12px;
+  outline: none;
+}
+
+.miku-playlist-search-input:focus {
+  border-color: #2980b9;
+  background: #fff;
+}
+
+.miku-playlist-search-input::placeholder {
+  color: #aaa;
+}
+
+.miku-playlist-search-count {
+  flex-shrink: 0;
+  color: #999;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.miku-playlist-search-clear {
+  padding: 0 2px;
+  border: none;
+  background: none;
+  color: #999;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  display: none;
+}
+
+.miku-playlist-search-clear:hover {
+  color: #666;
 }
 
 </style>
