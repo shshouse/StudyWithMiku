@@ -3,10 +3,11 @@ export const updates = [
   date: '2026-12-24',
   content: [
     '修正合并了多个PR，谢谢colla299792，tzs0717b，winverx-gif的贡献！',
-    '音乐(colla299792)：音乐平台新增B站和Spotify歌单匹配功能，可以将B站和Spotify的歌单匹配到网易云歌单，但是只能匹配名字相同和网易云有的歌曲',
+    '1.音乐(colla299792)：音乐平台新增B站和Spotify歌单匹配功能，可以将B站和Spotify的歌单匹配到网易云歌单，但是只能匹配名字相同和网易云有的歌曲',
+    '',
   ],
   images:[
-    '/update/miku18.jpg',
+    '/update/miku13.jpg',
   ]
   },
   {

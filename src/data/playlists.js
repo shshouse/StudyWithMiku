@@ -71,4 +71,4 @@ export const recommendPlaylists = [
   },
 ]
 
-export const LATEST_PLAYLIST_VERSION = JSON.stringify(recommendPlaylists)
+export const LATEST_PLAYLIST_VERSION = String(recommendPlaylists.length)

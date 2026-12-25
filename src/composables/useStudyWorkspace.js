@@ -206,13 +206,7 @@ export function createStudyWorkspace({
 
   const handleLogout = async () => {
     cancelPending()
-    pauseActiveTimer()
-    const prevOwner = getLocalOwner()
     accountDataReady.value = false
-    if (prevOwner) {
-      const persisted = stashUser(prevOwner)
-      clearActiveWorkspace({ clearStorage: persisted })
-    }
     await auth.logout()
   }
 

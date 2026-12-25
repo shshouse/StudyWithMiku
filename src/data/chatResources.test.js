@@ -16,11 +16,8 @@ test('selectable stickers round-trip while retired stickers stay hidden from pic
   assert.equal(buildStickerMessage(5), '')
 })
 
-test('recommended playlists have unique platform/ID pairs and a content-derived version', () => {
+test('recommended playlists have unique platform/ID pairs and length-based read version', () => {
   const ids = recommendPlaylists.map(playlist => `${playlist.platform}:${playlist.playlistId}`)
   assert.equal(new Set(ids).size, ids.length)
-  assert.deepEqual(JSON.parse(LATEST_PLAYLIST_VERSION), recommendPlaylists)
-  const edited = recommendPlaylists.map((playlist, index) => index ? playlist : { ...playlist, desc: 'changed' })
-  assert.notEqual(LATEST_PLAYLIST_VERSION, JSON.stringify(edited))
-  assert.notEqual(LATEST_PLAYLIST_VERSION, JSON.stringify([...recommendPlaylists].reverse()))
+  assert.equal(LATEST_PLAYLIST_VERSION, String(recommendPlaylists.length))
 })

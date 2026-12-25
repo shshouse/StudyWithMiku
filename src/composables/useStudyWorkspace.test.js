@@ -82,7 +82,7 @@ function setup({ loggedIn = true, uid = 'A', owner = '', fetchFails = false, tok
   return { workspace, auth, state, storage, values, calls }
 }
 
-test('quota failure on A logout followed by B login does not overwrite A in-memory stash with cleared workspace', async () => {
+test('logout preserves on-screen data and timer while switching to another account stashes A safely even under quota errors', async () => {
   const ctx = setup({ loggedIn: true, uid: 'A', owner: 'A' })
   try {
     ctx.state.stats.totalStudyTime = 240
@@ -90,20 +90,23 @@ test('quota failure on A logout followed by B login does not overwrite A in-memo
     ctx.state.todos = [{ id: 'q1', text: 'A private todo', completed: false, pinned: false }]
     ctx.values.set('study_stats', JSON.stringify(ctx.state.stats))
 
-    const origSetItem = ctx.storage.setItem
-    ctx.storage.setItem = () => { throw new Error('QuotaExceededError') }
     await ctx.workspace.handleLogout()
-    assert.equal(ctx.state.stats.totalStudyTime, 0)
-    assert.deepEqual(ctx.state.todos, [])
+    assert.equal(ctx.calls.paused, 0)
+    assert.equal(ctx.state.stats.totalStudyTime, 240)
+    assert.equal(ctx.state.todos[0].id, 'q1')
     assert.equal(ctx.values.get('study_data_owner_id'), 'A')
 
-    ctx.storage.setItem = origSetItem
+    const origSetItem = ctx.storage.setItem
+    ctx.storage.setItem = () => { throw new Error('QuotaExceededError') }
     ctx.auth.token.value = 'tok-B'
     ctx.auth.isLoggedIn.value = true
     ctx.auth.userId.value = 'B'
     await ctx.workspace.loadAccountData()
-    assert.equal(ctx.values.get('study_data_owner_id'), 'B')
+    assert.equal(ctx.calls.paused, 1)
+    assert.equal(ctx.state.stats.totalStudyTime, 0)
+    assert.deepEqual(ctx.state.todos, [])
 
+    ctx.storage.setItem = origSetItem
     await ctx.workspace.handleLogout()
     ctx.calls.syncLogins.length = 0
     ctx.auth.token.value = 'tok-A'
@@ -117,7 +120,7 @@ test('quota failure on A logout followed by B login does not overwrite A in-memo
   }
 })
 
-test('guest progress accrued while logged out merges cleanly into returning user stash via shared merge rules', async () => {
+test('offline progress after logout merges into the same account on re-login without clearing screen', async () => {
   const ctx = setup({ loggedIn: true, uid: 'A', owner: 'A' })
   try {
     ctx.state.stats.totalStudyTime = 300
@@ -128,14 +131,12 @@ test('guest progress accrued while logged out merges cleanly into returning user
       plans: { '2026-11-08': [{ id: 'pa', text: 'Plan A' }] },
     }
     await ctx.workspace.handleLogout()
+    assert.equal(ctx.state.stats.totalStudyTime, 300)
 
-    ctx.state.stats.totalStudyTime = 60
-    ctx.state.stats.todayStudyTime = 60
-    ctx.state.todos = [{ id: 'g1', text: 'Guest todo', completed: false, pinned: false }]
-    ctx.state.calendar = {
-      dailyLog: { '2026-11-08': { studyTime: 60, pomodoros: 1 } },
-      plans: { '2026-11-08': [{ id: 'pg', text: 'Plan Guest' }] },
-    }
+    ctx.state.stats.totalStudyTime = 360
+    ctx.state.stats.todayStudyTime = 360
+    ctx.state.todos = [{ id: 'g1', text: 'Offline todo', completed: false, pinned: false }, ...ctx.state.todos]
+    ctx.state.calendar.dailyLog['2026-11-08'] = { studyTime: 360, pomodoros: 2 }
 
     ctx.calls.syncLogins.length = 0
     ctx.auth.token.value = 'tok-A'
@@ -143,10 +144,8 @@ test('guest progress accrued while logged out merges cleanly into returning user
     ctx.auth.userId.value = 'A'
     await ctx.workspace.loadAccountData()
     assert.equal(ctx.calls.syncLogins.at(-1).stats.totalStudyTime, 360)
-    assert.equal(ctx.calls.syncLogins.at(-1).stats.todayStudyTime, 360)
     assert.deepEqual(ctx.calls.syncLogins.at(-1).todos.map(t => t.id), ['g1', 'a1'])
     assert.equal(ctx.state.calendar.dailyLog['2026-11-08'].studyTime, 360)
-    assert.deepEqual(ctx.state.calendar.plans['2026-11-08'].map(p => p.id), ['pg', 'pa'])
   } finally {
     ctx.workspace.dispose()
   }

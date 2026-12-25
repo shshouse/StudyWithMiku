@@ -241,6 +241,10 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     return ok
   }
 
+  const hasStudyProgress = snapshot => (snapshot?.stats?.totalStudyTime || 0) > 0
+    || (snapshot?.stats?.totalPomodoros || 0) > 0
+    || (Array.isArray(snapshot?.todos) && snapshot.todos.length > 0)
+
   const syncOnLogin = async (stats, todos, settings) => {
     const ticket = selectUser()
     const base = state.getData()
@@ -251,7 +255,7 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     const changed = !remote || !deepEqual(merged, {
       stats: remote.stats, todos: remote.todos, settings: remote.settings,
     })
-    const autoMerged = !!remote && (changed || !deepEqual(merged, local))
+    const autoMerged = Boolean(remote && hasStudyProgress(remote))
     if (changed) {
       assertCurrent(ticket)
       const pushed = await enqueueDataPush(merged.stats, merged.todos, merged.settings, false)

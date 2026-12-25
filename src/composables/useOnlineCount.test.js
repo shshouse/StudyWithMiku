@@ -53,9 +53,10 @@ test('live messages retain only the newest 500 and updates do not duplicate IDs'
 test('history pagination advances its cursor and stops at the retention cap', t => {
   const { chat, socket } = mountChat(t)
   socket.receive({ type: 'history', messages: Array.from({ length: 50 }, (_, i) => message(551 + i)), hasMore: true })
-  assert.equal(chat.loadMoreMessages(), true)
+  assert.equal(chat.loadMoreMessages(100), true)
   assert.equal(chat.loadMoreMessages(), false)
   assert.equal(socket.sent.at(-1).before, Date.parse(message(551).createdAt))
+  assert.equal(socket.sent.at(-1).limit, 100)
   socket.receive({ type: 'history_chunk', messages: Array.from({ length: 50 }, (_, i) => message(501 + i)), hasMore: true })
   assert.equal(chat.loadMoreMessages(), true)
   assert.equal(socket.sent.at(-1).before, Date.parse(message(501).createdAt))
@@ -69,19 +70,15 @@ test('history pagination advances its cursor and stops at the retention cap', t 
   assert.equal(chat.hasMoreHistory.value, false)
 })
 
-test('outbox-owned send error populates failedDrafts without duplicating into chatError and supports retryFailed', t => {
+test('server error messages are surfaced verbatim into chatError and failedDrafts', t => {
   const { chat, socket } = mountChat(t, { userId: 'u-1', username: 'Miku', token: 'tok' })
   socket.receive({ type: 'auth', ok: true, caps: ['client_id_v1', 'chat_ack_v1'] })
   assert.equal(chat.sendChatMessage('hello'), true)
   const sentChat = socket.sent.find(item => item.type === 'chat')
   socket.receive({ type: 'error', clientId: sentChat.clientId, code: 'invalid_content', message: '消息内容过长' })
   assert.equal(chat.failedDrafts.value.length, 1)
-  assert.equal(chat.chatError.value, '')
-  assert.equal(chat.retryFailed(sentChat.clientId), true)
-  assert.equal(chat.failedDrafts.value.length, 0)
-  assert.equal(socket.sent.at(-1).clientId, sentChat.clientId)
+  assert.equal(chat.chatError.value, '消息内容过长')
 
   socket.receive({ type: 'error', code: 'server_misconfigured', message: '聊天数据库未配置' })
-  assert.equal(chat.chatError.value.includes('数据库'), false)
-  assert.equal(chat.chatError.value, '连接异常')
+  assert.equal(chat.chatError.value, '聊天数据库未配置')
 })

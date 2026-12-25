@@ -343,7 +343,6 @@
                   :pending-messages="pendingMessages"
                   :failed-drafts="failedDrafts"
                   :dismiss-failed="dismissFailed"
-                  :retry-failed="retryFailed"
                   :current-user-id="getCurrentStudyUserId()"
                   :current-username="username"
                   :send-message="sendChatMessage"
@@ -456,7 +455,6 @@
     :pending-messages="pendingMessages"
     :failed-drafts="failedDrafts"
     :dismiss-failed="dismissFailed"
-    :retry-failed="retryFailed"
     :current-user-id="getCurrentStudyUserId()"
     :current-username="username"
     :send-message="sendChatMessage"
@@ -550,7 +548,7 @@ const props = defineProps({
 
 const studyAuth = useStudyAuth()
 const { token, username, userId, sessionExpired, isLoggedIn, login, clearSessionExpired } = studyAuth
-const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, retryFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
+const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
 const { playlistId, platform, bitrate, loading: musicLoading, importProgress, lastImportStats, applyCustomPlaylist, refreshImportedPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, isImportPlatform, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
@@ -648,7 +646,10 @@ const reLogin = () => {
 }
 
 let applyingRemote = false
-const withCountdownsSettings = () => ({ ...getPomodoroSettings(), countdowns: countdowns.value })
+const withCountdownsSettings = () => {
+  const { notificationVolume: _ignored, ...synced } = getPomodoroSettings()
+  return { ...synced, countdowns: countdowns.value }
+}
 
 const {
   accountDataReady,
@@ -702,8 +703,6 @@ const applyRemoteData = (remote, { markOwner = true } = {}) => {
     pomodoroCount.value = clampPomodoroCount(settings.pomodoroCount)
     countdownDuration.value = settings.countdownDuration || 10
     setCountdowns(Array.isArray(settings.countdowns) ? settings.countdowns : [])
-    notificationVolume.value = settings.notificationVolume ?? 0.6
-    saveNotificationVolume(notificationVolume.value)
     saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
     if (!isRunning.value) timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : getPhaseDuration(currentStatus.value)
   }
@@ -725,10 +724,8 @@ const resetPomodoroSettings = ({ persist = true } = {}) => {
   timerMode.value = defaults.timerMode
   pomodoroCount.value = defaults.pomodoroCount
   countdownDuration.value = defaults.countdownDuration
-  notificationVolume.value = defaults.notificationVolume
   setCountdowns([], { persist })
   if (persist) {
-    saveNotificationVolume(notificationVolume.value)
     saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
   }
   if (!isRunning.value) timeLeft.value = minToSec(focusDuration.value)
@@ -771,7 +768,7 @@ watch(
     }
     if (ids.length) ensureProfiles(ids)
   },
-  { immediate: true, deep: true }
+  { immediate: true }
 )
 
 const TODOS_KEY = 'study_todos'
@@ -1234,7 +1231,7 @@ watch(countdownDuration, (v) => {
   saveTimerSettings(timerMode.value, pomodoroCount.value, v)
   triggerSync()
 })
-watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value); triggerSync() })
+watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value) })
 watch(countdowns, () => { triggerSync() })
 
 const setHitokoto = async () => {

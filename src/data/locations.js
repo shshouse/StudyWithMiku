@@ -1,12 +1,13 @@
 // 客户端按国家码展示地名，worker 用它校验客户端上报的位置，两边必须同源
 export const CN_REGIONS = {
-  'Beijing': '北京', 'Tianjin': '天津', 'Hebei': '河北', 'Shanxi': '山西', 'Inner Mongolia': '内蒙古',
+  'Beijing': '北京', 'Tianjin': '天津', 'Hebei': '河北', 'Shanxi': '山西', 'Inner Mongolia': '内蒙古', 'Nei Mongol': '内蒙古',
   'Liaoning': '辽宁', 'Jilin': '吉林', 'Heilongjiang': '黑龙江', 'Shanghai': '上海', 'Jiangsu': '江苏',
   'Zhejiang': '浙江', 'Anhui': '安徽', 'Fujian': '福建', 'Jiangxi': '江西', 'Shandong': '山东',
-  'Henan': '河南', 'Hubei': '湖北', 'Hunan': '湖南', 'Guangdong': '广东', 'Guangxi': '广西',
+  'Henan': '河南', 'Hubei': '湖北', 'Hunan': '湖南', 'Guangdong': '广东', 'Guangxi': '广西', 'Guangxi Zhuangzu': '广西',
   'Hainan': '海南', 'Chongqing': '重庆', 'Sichuan': '四川', 'Guizhou': '贵州', 'Yunnan': '云南',
-  'Shaanxi': '陕西', 'Gansu': '甘肃', 'Qinghai': '青海', 'Ningxia': '宁夏', 'Xinjiang': '新疆',
-  'Tibet': '西藏', 'Taiwan': '中国台湾', 'Hong Kong': '中国香港', 'Macau': '中国澳门',
+  'Shaanxi': '陕西', 'Gansu': '甘肃', 'Qinghai': '青海', 'Ningxia': '宁夏', 'Ningxia Huizu': '宁夏',
+  'Xinjiang': '新疆', 'Xinjiang Uygur': '新疆', 'Tibet': '西藏', 'Xizang': '西藏',
+  'Taiwan': '中国台湾', 'Hong Kong': '中国香港', 'Macau': '中国澳门', 'Macao': '中国澳门',
 }
 
 export const CN_REGION_CODES = {
@@ -61,6 +62,25 @@ export const COUNTRIES = {
   'UZ': '乌兹别克斯坦', 'VA': '梵蒂冈', 'VC': '圣文森特和格林纳丁斯', 'VE': '委内瑞拉', 'VG': '英属维尔京群岛', 'VI': '美属维尔京群岛',
   'VN': '越南', 'VU': '瓦努阿图', 'WF': '瓦利斯和富图纳', 'WS': '萨摩亚', 'YE': '也门', 'YT': '马约特',
   'ZA': '南非', 'ZM': '赞比亚', 'ZW': '津巴布韦',
+}
+
+export const CN_PROVINCES = new Set(
+  Object.values(CN_REGION_CODES).filter(name => !name.startsWith('中国'))
+)
+
+// IPIP 按 GB/T 2659 返回部分国名全称，需归一到 COUNTRIES 采用的展示名
+export const COUNTRY_ALIASES = {
+  '印度尼西亚': '印尼',
+  '沙特阿拉伯': '沙特',
+  '孟加拉国': '孟加拉',
+  '阿拉伯联合酋长国': '阿联酋',
+  '波黑': '波斯尼亚和黑塞哥维那',
+  '多米尼加': '多米尼加共和国',
+  '中非': '中非共和国',
+  '巴勒斯坦': '巴勒斯坦领土',
+  '捷克共和国': '捷克',
+  '刚果民主共和国': '刚果（金）',
+  '刚果共和国': '刚果（布）',
 }
 
 export const LOCATION_WHITELIST = new Set([

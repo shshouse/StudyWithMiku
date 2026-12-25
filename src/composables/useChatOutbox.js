@@ -1,13 +1,5 @@
 import { computed, ref } from 'vue'
 
-const INTERNAL_TERMS_RE = /接口|字段|缓存|同步|数据库|权限策略/
-export const sanitizeChatErrorText = (code, message, fallback = '发送失败') => {
-  if (code === 'unauthorized') return '请重新登录后发送'
-  if (code === 'persistence_failed' || code === 'server_misconfigured') return fallback
-  if (message && !INTERNAL_TERMS_RE.test(message)) return message
-  return fallback
-}
-
 const STORAGE_KEY = 'chat_outbox_v1'
 const ACK_TIMEOUT_MS = 10000
 const MAX_ATTEMPTS = 3
@@ -29,7 +21,7 @@ const loadEntries = () => {
   }
   if (!Array.isArray(stored)) return []
   return stored
-    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string')
+    .filter(item => item && typeof item.clientId === 'string' && typeof item.content === 'string' && !item.failed)
     .map(item => ({
       clientId: item.clientId,
       userId: String(item.userId || ''),
@@ -37,16 +29,12 @@ const loadEntries = () => {
       location: String(item.location || ''),
       createdAt: Number(item.createdAt) || Date.now(),
       attempts: Number(item.attempts) || 0,
-      failed: !!item.failed,
-      error: String(item.error || ''),
     }))
 }
 
 export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, send }) {
-  const stored = loadEntries()
-  const entries = ref(stored.filter(item => !item.failed))
-  const failedEntries = ref(stored.filter(item => item.failed))
-  const failedDrafts = computed(() => failedEntries.value.filter(item => item.userId === currentUserId()))
+  const entries = ref(loadEntries())
+  const failedDrafts = ref([])
   const inFlightId = ref('')
 
   let ackTimer = null
@@ -54,7 +42,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const persist = () => {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify([...entries.value, ...failedEntries.value]))
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(entries.value))
     } catch {
     }
   }
@@ -78,33 +66,18 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const failEntry = (entry, message) => {
     entries.value = entries.value.filter(item => item.clientId !== entry.clientId)
-    failedEntries.value = [...failedEntries.value, { ...entry, failed: true, error: message }]
     persist()
+    failedDrafts.value = [...failedDrafts.value, {
+      clientId: entry.clientId,
+      content: entry.content,
+      location: entry.location,
+      error: message,
+    }]
     scheduleFlush(SEND_PACE_MS)
   }
 
   const dismissFailed = (clientId) => {
-    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId || item.userId !== currentUserId())
-    persist()
-  }
-
-  const retryFailed = (clientId) => {
-    if (!clientId || !canSend()) return false
-    const userId = currentUserId()
-    const draft = failedEntries.value.find(item => item.clientId === clientId && item.userId === userId)
-    if (!draft) return false
-    failedEntries.value = failedEntries.value.filter(item => !(item.clientId === clientId && item.userId === userId))
-    entries.value = [...entries.value, {
-      clientId: draft.clientId,
-      userId: draft.userId,
-      content: draft.content,
-      location: draft.location,
-      createdAt: Date.now(),
-      attempts: 0,
-    }]
-    persist()
-    flush()
-    return true
+    failedDrafts.value = failedDrafts.value.filter(item => item.clientId !== clientId)
   }
 
   const pendingMessages = computed(() => {
@@ -157,21 +130,21 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       if (inFlightId.value !== entry.clientId) return
       inFlightId.value = ''
       if (!canSend()) return
-      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时')
+      if (entry.attempts >= MAX_ATTEMPTS) failEntry(entry, '发送超时，请重试')
       else flush()
     }, ACK_TIMEOUT_MS)
   }
 
   const confirm = (clientId) => {
     if (!clientId) return null
-    const entry = findEntry(clientId) || failedEntries.value.find(item => item.clientId === clientId)
+    const entry = findEntry(clientId) || failedDrafts.value.find(item => item.clientId === clientId)
     if (!entry) return null
     if (inFlightId.value === clientId) {
       clearAckTimer()
       inFlightId.value = ''
     }
     entries.value = entries.value.filter(item => item.clientId !== clientId)
-    failedEntries.value = failedEntries.value.filter(item => item.clientId !== clientId)
+    failedDrafts.value = failedDrafts.value.filter(item => item.clientId !== clientId)
     persist()
     scheduleFlush(SEND_PACE_MS)
     return entry
@@ -193,7 +166,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     }
 
     if (code === 'unauthorized') {
-      failEntry(entry, sanitizeChatErrorText(code, message))
+      failEntry(entry, message || '请重新登录后发送')
       return true
     }
 
@@ -203,7 +176,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       return true
     }
 
-    failEntry(entry, sanitizeChatErrorText(code, message))
+    failEntry(entry, message || '发送失败，请重试')
     return true
   }
 
@@ -243,7 +216,6 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     enqueue,
     confirm,
     dismissFailed,
-    retryFailed,
     handleSendError,
     handleReady,
     handleDisconnect,

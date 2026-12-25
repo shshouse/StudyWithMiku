@@ -1,7 +1,8 @@
 import { ref, onMounted, onUnmounted, watch, unref } from 'vue'
-import { useChatOutbox, sanitizeChatErrorText } from './useChatOutbox.js'
+import { useChatOutbox } from './useChatOutbox.js'
 
 const HISTORY_PAGE_SIZE = 50
+const HISTORY_PAGE_LIMIT = 100
 const MAX_MESSAGES = 500
 const PING_INTERVAL_MS = 25000
 const CONNECTION_STALE_MS = 45000
@@ -72,12 +73,13 @@ export function useOnlineCount(wsUrl, options = {}) {
     return false
   }
 
-  const loadMoreMessages = () => {
+  const loadMoreMessages = (limit = HISTORY_PAGE_SIZE) => {
     if (isLoadingHistory.value) return false
     if (!hasMoreHistory.value || messages.value.length >= MAX_MESSAGES) return false
     const cursor = getOldestCursor(messages.value)
     if (!cursor) return false
-    const ok = sendMessage({ type: 'load_history', before: cursor, limit: HISTORY_PAGE_SIZE })
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit) || HISTORY_PAGE_SIZE), HISTORY_PAGE_LIMIT)
+    const ok = sendMessage({ type: 'load_history', before: cursor, limit: safeLimit })
     if (ok) {
       isLoadingHistory.value = true
       pendingLoadCursor = cursor
@@ -201,8 +203,9 @@ export function useOnlineCount(wsUrl, options = {}) {
             const ownedByOutbox = data.clientId && outbox.handleSendError(data.clientId, data.code, data.message)
             if (ownedByOutbox) {
               if (data.code === 'unauthorized') updateAuth()
+              if (data.code !== 'rate_limited') chatError.value = data.message || '发送失败'
             } else {
-              chatError.value = sanitizeChatErrorText(data.code, data.message, '连接异常')
+              chatError.value = data.message || '连接异常'
             }
             if (data.code === 'rate_limited' && pendingLoadCursor !== null) {
               isLoadingHistory.value = false
@@ -313,7 +316,6 @@ export function useOnlineCount(wsUrl, options = {}) {
     pendingMessages: outbox.pendingMessages,
     failedDrafts: outbox.failedDrafts,
     dismissFailed: outbox.dismissFailed,
-    retryFailed: outbox.retryFailed,
     sendChatMessage,
     loadMoreMessages,
   }

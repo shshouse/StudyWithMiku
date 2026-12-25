@@ -154,21 +154,16 @@
           type="button"
           class="chat-jump-to-bottom"
           @click="jumpToBottom"
-          :aria-label="unreadCount > 0 ? `${Math.min(unreadCount, 99)} 条新消息` : '回到最新消息'"
+          :aria-label="unreadCount > 0 ? `${unreadBadgeText} 条新消息` : '回到最新消息'"
         >
           <svg v-if="!unreadCount" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <polyline points="6 9 12 15 18 9"></polyline>
           </svg>
-          <span v-else class="chat-jump-badge">{{ Math.min(unreadCount, 99) }}</span>
+          <span v-else class="chat-jump-badge">{{ unreadBadgeText }}</span>
         </button>
       </transition>
     </div>
-    <div v-if="chatError" class="chat-error">{{ chatError }}</div>
-    <div v-for="draft in failedDrafts" :key="draft.clientId" class="chat-error chat-failed-draft">
-      <span>{{ draft.error || '发送失败' }}：{{ getReplySummary(draft.content) }}</span>
-      <button type="button" class="action-btn" :disabled="!isConnected || !isAuthenticated" @click="retryFailedDraft(draft)">重试</button>
-      <button type="button" class="action-btn" @click="dismissFailed?.(draft.clientId)">丢弃</button>
-    </div>
+    <div v-if="chatError || localFailedError" class="chat-error">{{ chatError || localFailedError }}</div>
     <div v-if="replyingTo" class="chat-replying-bar">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="9 14 4 9 9 4"></polyline>
@@ -261,7 +256,6 @@ const props = defineProps({
   pendingMessages: { type: Array, default: () => [] },
   failedDrafts: { type: Array, default: () => [] },
   dismissFailed: { type: Function, default: null },
-  retryFailed: { type: Function, default: null },
   onlineCount: { type: Number, default: 0 },
   isConnected: { type: Boolean, default: false },
   isAuthenticated: { type: Boolean, default: false },
@@ -285,8 +279,9 @@ const emit = defineEmits(['login', 'popout'])
 
 const SCROLL_STORAGE_KEY = 'study_chat_scroll_position'
 const SEEN_MESSAGE_KEY = 'study_chat_last_seen_id'
-const SCROLL_BOTTOM_THRESHOLD = 60
+const SCROLL_BOTTOM_THRESHOLD = 4
 const SCROLL_SAVE_DEBOUNCE = 300
+const CATCHUP_HISTORY_LIMIT = 100
 
 const AVATAR_COLORS = [
   '#f94144', '#f3722c', '#f8961e', '#f9c74f',
@@ -297,10 +292,12 @@ const AVATAR_COLORS = [
 
 const chatInput = ref('')
 const chatMessagesRef = ref(null)
-const autoScrollPending = ref(true)
+const isNearBottom = ref(true)
 const isReady = ref(false)
 const unreadCount = ref(0)
 const lastSeenMessageId = ref('')
+const lastSeenTimestamp = ref(0)
+const localFailedError = ref('')
 const avatarLoadFailures = reactive(new Set())
 const showStickerPanel = ref(false)
 const replyingTo = ref(null)
@@ -413,7 +410,8 @@ const getGroupLocation = (messages) => {
   return ''
 }
 
-const showJumpToBottom = computed(() => isReady.value && !autoScrollPending.value)
+const unreadBadgeText = computed(() => (unreadCount.value > 99 ? '99+' : String(unreadCount.value)))
+const showJumpToBottom = computed(() => isReady.value && (unreadCount.value > 0 || !isNearBottom.value))
 
 const formatChatTime = (value) => {
   const date = new Date(value)
@@ -479,36 +477,132 @@ const isAtBottom = () => {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD
 }
 
+const getMessageTimestamp = (message) => {
+  if (!message?.createdAt) return 0
+  const ts = Date.parse(message.createdAt)
+  return Number.isFinite(ts) ? ts : 0
+}
+
+const readStoredSeen = () => {
+  try {
+    const raw = localStorage.getItem(SEEN_MESSAGE_KEY)
+    if (!raw) return { id: '', ts: 0 }
+    if (raw.startsWith('{')) {
+      const parsed = JSON.parse(raw)
+      if (parsed && typeof parsed.id === 'string') {
+        return { id: parsed.id, ts: Number(parsed.ts) || 0 }
+      }
+    }
+    return { id: raw, ts: 0 }
+  } catch {
+    return { id: '', ts: 0 }
+  }
+}
+
+const persistSeen = (id, ts) => {
+  if (!id) return
+  try {
+    localStorage.setItem(SEEN_MESSAGE_KEY, JSON.stringify({ id, ts: Number(ts) || 0 }))
+  } catch {}
+}
+
+const getLastSeenIndex = (msgs) => {
+  if (!msgs.length) return -1
+  if (lastSeenMessageId.value) {
+    const byId = msgs.findIndex(m => m.id === lastSeenMessageId.value)
+    if (byId !== -1) return byId
+  }
+  if (lastSeenTimestamp.value > 0) {
+    let low = 0
+    let high = msgs.length - 1
+    let found = -1
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      if (getMessageTimestamp(msgs[mid]) <= lastSeenTimestamp.value) {
+        found = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return found
+  }
+  return -1
+}
+
+const markMessageSeen = (message) => {
+  if (!message?.id) return
+  const ts = getMessageTimestamp(message)
+  lastSeenMessageId.value = message.id
+  if (ts > 0) lastSeenTimestamp.value = Math.max(lastSeenTimestamp.value, ts)
+  persistSeen(message.id, lastSeenTimestamp.value)
+}
+
+const recomputeUnreadFromLastSeen = () => {
+  const msgs = props.messages
+  if (!msgs.length) {
+    unreadCount.value = 0
+    return
+  }
+  if (!lastSeenMessageId.value && !lastSeenTimestamp.value) {
+    unreadCount.value = 0
+    return
+  }
+  const idx = getLastSeenIndex(msgs)
+  unreadCount.value = Math.max(0, msgs.length - 1 - idx)
+}
+
+const getItemTop = (container, item) => {
+  if (!item) return 0
+  if (typeof item.offsetTop !== 'number') return 0
+  if (!item.offsetParent || item.offsetParent === container) return item.offsetTop
+  let top = 0
+  let cur = item
+  while (cur && cur !== container) {
+    top += cur.offsetTop || 0
+    cur = cur.offsetParent
+  }
+  return top
+}
+
 const scrollChatToBottom = async () => {
   await nextTick()
   const el = chatMessagesRef.value
   if (el) el.scrollTop = el.scrollHeight
+  isNearBottom.value = true
 }
 
 const jumpToBottom = () => {
   const el = chatMessagesRef.value
   if (!el) return
-  el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
-  autoScrollPending.value = true
+  if (typeof el.scrollTo === 'function') {
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  } else {
+    el.scrollTop = el.scrollHeight
+  }
+  isNearBottom.value = true
   const msgs = props.messages
-  lastSeenMessageId.value = msgs.length ? msgs[msgs.length - 1].id : ''
-  try { localStorage.setItem(SEEN_MESSAGE_KEY, lastSeenMessageId.value) } catch {}
+  if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
   unreadCount.value = 0
+  saveScrollPosition()
 }
 
 let scrollSaveTimer = null
 const saveScrollPosition = () => {
   const el = chatMessagesRef.value
-  if (!el) return
+  if (!el || !isReady.value) return
   try {
-    if (isAtBottom()) {
-      localStorage.removeItem(SCROLL_STORAGE_KEY)
-    } else {
-      localStorage.setItem(
-        SCROLL_STORAGE_KEY,
-        JSON.stringify({ scrollTop: el.scrollTop, lastSeenId: lastSeenMessageId.value, savedAt: Date.now() })
-      )
-    }
+    const atBottom = isAtBottom()
+    localStorage.setItem(
+      SCROLL_STORAGE_KEY,
+      JSON.stringify({
+        scrollTop: el.scrollTop,
+        wasAtBottom: atBottom,
+        lastSeenId: lastSeenMessageId.value,
+        lastSeenTs: lastSeenTimestamp.value,
+        savedAt: Date.now(),
+      })
+    )
   } catch {}
 }
 
@@ -525,8 +619,30 @@ let previousScrollTop = Infinity
 const getLastVisibleMessageId = () => {
   const el = chatMessagesRef.value
   if (!el) return ''
-  const containerRect = el.getBoundingClientRect()
   const items = el.querySelectorAll('[data-mid]')
+  if (!items.length) return ''
+  const hasOffsetMetrics = typeof items[0].offsetTop === 'number' && typeof items[0].offsetHeight === 'number'
+  if (hasOffsetMetrics) {
+    const viewportBottom = el.scrollTop + el.clientHeight + 4
+    let low = 0
+    let high = items.length - 1
+    let found = -1
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      const item = items[mid]
+      const top = getItemTop(el, item)
+      const visibleEdge = top + Math.min(item.offsetHeight, 24)
+      if (visibleEdge <= viewportBottom) {
+        found = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+    return found >= 0 ? items[found].dataset.mid : ''
+  }
+  if (typeof el.getBoundingClientRect !== 'function') return ''
+  const containerRect = el.getBoundingClientRect()
   let lastId = ''
   for (const item of items) {
     const rect = item.getBoundingClientRect()
@@ -542,10 +658,9 @@ const advanceLastSeenId = (candidateId) => {
   const msgs = props.messages
   const nextIdx = msgs.findIndex(m => m.id === candidateId)
   if (nextIdx === -1) return
-  const currentIdx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
+  const currentIdx = getLastSeenIndex(msgs)
   if (nextIdx > currentIdx) {
-    lastSeenMessageId.value = candidateId
-    try { localStorage.setItem(SEEN_MESSAGE_KEY, candidateId) } catch {}
+    markMessageSeen(msgs[nextIdx])
   }
 }
 
@@ -553,38 +668,21 @@ const updateLastSeenFromViewport = () => {
   advanceLastSeenId(getLastVisibleMessageId())
 }
 
-const recomputeUnreadFromLastSeen = () => {
-  if (autoScrollPending.value) {
-    unreadCount.value = 0
-    return
-  }
-  const msgs = props.messages
-  if (!msgs.length) {
-    unreadCount.value = 0
-    return
-  }
-  const idx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
-  unreadCount.value = idx === -1 ? msgs.length : Math.max(0, msgs.length - 1 - idx)
-}
-
-const handleScroll = () => {
+let scrollFrameId = null
+const syncScrollState = () => {
   if (!isReady.value) return
   const el = chatMessagesRef.value
   if (!el) return
   const currentScrollTop = el.scrollTop
   const atBottom = isAtBottom()
-  autoScrollPending.value = atBottom
+  isNearBottom.value = atBottom
   if (atBottom) {
     const msgs = props.messages
     if (msgs.length) advanceLastSeenId(msgs[msgs.length - 1].id)
     unreadCount.value = 0
   } else {
     updateLastSeenFromViewport()
-    const msgs = props.messages
-    const idx = msgs.findIndex(m => m.id === lastSeenMessageId.value)
-    if (idx !== -1) {
-      unreadCount.value = Math.min(unreadCount.value, Math.max(0, msgs.length - 1 - idx))
-    }
+    recomputeUnreadFromLastSeen()
   }
   if (scrollSaveTimer) clearTimeout(scrollSaveTimer)
   scrollSaveTimer = setTimeout(saveScrollPosition, SCROLL_SAVE_DEBOUNCE)
@@ -599,53 +697,111 @@ const handleScroll = () => {
   previousScrollTop = currentScrollTop
 }
 
-const restoreScrollPosition = async () => {
-  await nextTick()
+const handleScroll = () => {
+  if (!isReady.value) return
+  if (typeof requestAnimationFrame !== 'function') {
+    syncScrollState()
+    return
+  }
+  if (scrollFrameId !== null) return
+  scrollFrameId = requestAnimationFrame(() => {
+    scrollFrameId = null
+    syncScrollState()
+  })
+}
+
+let hasInitializedPosition = false
+let catchupRequested = false
+let awaitingCatchup = false
+let savedScrollCache = null
+let pendingOwnScroll = false
+
+const applyInitialScrollPosition = () => {
   const el = chatMessagesRef.value
-  if (!el) {
+  const msgs = props.messages
+  if (!el || !msgs.length) return
+
+  const hasPersistedSeen = Boolean(lastSeenMessageId.value || lastSeenTimestamp.value)
+  if (!hasPersistedSeen && !savedScrollCache) {
+    el.scrollTop = el.scrollHeight
+    markMessageSeen(msgs[msgs.length - 1])
+    unreadCount.value = 0
+    isNearBottom.value = true
+    previousScrollTop = el.scrollTop
+    hasInitializedPosition = true
     isReady.value = true
     return
   }
-  try {
-    const seenId = localStorage.getItem(SEEN_MESSAGE_KEY)
-    if (seenId) lastSeenMessageId.value = seenId
-  } catch {}
+
+  const idx = getLastSeenIndex(msgs)
+  if (idx === -1 && props.hasMore && !catchupRequested && msgs.length < CATCHUP_HISTORY_LIMIT && typeof props.loadMore === 'function') {
+    catchupRequested = true
+    if (props.loadMore(CATCHUP_HISTORY_LIMIT)) {
+      awaitingCatchup = true
+      recomputeUnreadFromLastSeen()
+      return
+    }
+  }
+
+  if (idx >= 0) {
+    const restoredScrolledUp = savedScrollCache && savedScrollCache.wasAtBottom === false && Number.isFinite(savedScrollCache.scrollTop)
+    if (restoredScrolledUp) {
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      el.scrollTop = Math.min(Math.max(0, savedScrollCache.scrollTop), maxScroll)
+    } else {
+      const targetEl = el.querySelector(`[data-mid="${CSS.escape(msgs[idx].id)}"]`)
+      if (targetEl && typeof targetEl.offsetTop === 'number' && typeof targetEl.offsetHeight === 'number') {
+        const targetBottom = getItemTop(el, targetEl) + targetEl.offsetHeight
+        el.scrollTop = Math.max(0, targetBottom - el.clientHeight)
+      } else if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ block: 'end' })
+      } else {
+        el.scrollTop = el.scrollHeight
+      }
+    }
+  } else {
+    el.scrollTop = 0
+  }
+
+  isNearBottom.value = isAtBottom()
+  recomputeUnreadFromLastSeen()
+  previousScrollTop = el.scrollTop
+  hasInitializedPosition = true
+  isReady.value = true
+}
+
+const restoreScrollPosition = async () => {
+  await nextTick()
+  const el = chatMessagesRef.value
+  if (!el) return
+
+  const storedSeen = readStoredSeen()
+  lastSeenMessageId.value = storedSeen.id
+  lastSeenTimestamp.value = storedSeen.ts
+
   try {
     const raw = localStorage.getItem(SCROLL_STORAGE_KEY)
     if (raw) {
       const saved = JSON.parse(raw)
       if (saved && Number.isFinite(saved.scrollTop)) {
+        savedScrollCache = saved
         if (saved.lastSeenId) {
           const msgs = props.messages
-          if (!lastSeenMessageId.value || msgs.findIndex(m => m.id === saved.lastSeenId) > msgs.findIndex(m => m.id === lastSeenMessageId.value)) {
+          const savedIdx = msgs.findIndex(m => m.id === saved.lastSeenId)
+          const currentIdx = getLastSeenIndex(msgs)
+          const savedTs = Number(saved.lastSeenTs) || 0
+          if (!lastSeenMessageId.value || savedIdx > currentIdx || (savedIdx === -1 && savedTs > lastSeenTimestamp.value)) {
             lastSeenMessageId.value = saved.lastSeenId
+            if (savedTs > lastSeenTimestamp.value) lastSeenTimestamp.value = savedTs
           }
         }
-        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-        el.scrollTop = Math.min(Math.max(0, saved.scrollTop), maxScroll)
-        autoScrollPending.value = isAtBottom()
-        recomputeUnreadFromLastSeen()
-        isReady.value = true
-        return
       }
     }
   } catch {}
-  if (lastSeenMessageId.value) {
-    const targetEl = el.querySelector(`[data-mid="${CSS.escape(lastSeenMessageId.value)}"]`)
-    if (targetEl) {
-      targetEl.scrollIntoView({ block: 'center' })
-      autoScrollPending.value = false
-      recomputeUnreadFromLastSeen()
-      isReady.value = true
-      return
-    }
+
+  if (props.messages.length > 0) {
+    applyInitialScrollPosition()
   }
-  el.scrollTop = el.scrollHeight
-  autoScrollPending.value = true
-  const msgs = props.messages
-  lastSeenMessageId.value = msgs.length ? msgs[msgs.length - 1].id : ''
-  unreadCount.value = 0
-  isReady.value = true
 }
 
 const submit = () => {
@@ -657,25 +813,45 @@ const submit = () => {
   if (!content) return
   const payload = replyingTo.value ? buildReplyMessage(replyingTo.value.id, content) : content
   if (props.sendMessage(payload, geoLocation.value)) {
+    localFailedError.value = ''
     replyingTo.value = null
     chatInput.value = ''
-    autoScrollPending.value = true
+    pendingOwnScroll = true
     const msgs = props.messages
-    lastSeenMessageId.value = msgs.length ? msgs[msgs.length - 1].id : ''
-    try { localStorage.setItem(SEEN_MESSAGE_KEY, lastSeenMessageId.value) } catch {}
+    if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
     unreadCount.value = 0
     scrollChatToBottom()
   }
 }
-const retryFailedDraft = (draft) => {
-  if (props.retryFailed) {
-    props.retryFailed(draft.clientId)
-    return
+
+watch(
+  () => props.failedDrafts,
+  (drafts) => {
+    const item = drafts[0]
+    if (!item) return
+    props.dismissFailed?.(item.clientId)
+    if (item.error) localFailedError.value = item.error
+    const parsed = parseReplyMessage(item.content)
+    const text = parsed ? parsed.text : item.content
+    if (!text || text.startsWith('[sticker:')) return
+    if (!chatInput.value.trim()) {
+      chatInput.value = text
+      if (parsed?.replyToId) {
+        const target = findMessageById(parsed.replyToId)
+        if (target) replyingTo.value = target
+      }
+    }
+    nextTick(() => chatInputRef.value?.focus())
+  },
+  { deep: true }
+)
+
+watch(
+  () => props.chatError,
+  (val) => {
+    if (val) localFailedError.value = ''
   }
-  if (props.sendMessage(draft.content, draft.location)) {
-    props.dismissFailed?.(draft.clientId)
-  }
-}
+)
 
 const toggleStickerPanel = () => {
   showStickerPanel.value = !showStickerPanel.value
@@ -693,10 +869,10 @@ const sendSticker = (id) => {
   const payload = buildStickerMessage(id)
   if (!payload) return
   if (props.sendMessage(payload, geoLocation.value)) {
-    autoScrollPending.value = true
+    localFailedError.value = ''
+    pendingOwnScroll = true
     const msgs = props.messages
-    lastSeenMessageId.value = msgs.length ? msgs[msgs.length - 1].id : ''
-    try { localStorage.setItem(SEEN_MESSAGE_KEY, lastSeenMessageId.value) } catch {}
+    if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
     unreadCount.value = 0
     scrollChatToBottom()
   }
@@ -714,24 +890,58 @@ const onDocumentClick = (e) => {
   if (!panel && !toggle) closeStickerPanel()
 }
 
-const adjustMetaOverflow = () => {
+let lastMetaWidth = -1
+let measuredMetas = new WeakSet()
+let metaFrameId = null
+
+const runAdjustMetaOverflow = (force = false) => {
+  const container = chatMessagesRef.value
+  if (!container) return
+  const width = container.clientWidth || 0
+  if (force || width !== lastMetaWidth) {
+    lastMetaWidth = width
+    measuredMetas = new WeakSet()
+  }
+  const allMetas = container.querySelectorAll('.chat-message-meta')
+  const dirty = []
+  for (const meta of allMetas) {
+    if (!measuredMetas.has(meta)) dirty.push(meta)
+  }
+  if (!dirty.length) return
+
+  // 分阶段读写，避免 500 条消息循环内交替修改 class 与读取 scrollWidth 引发强制同步重排
+  for (const meta of dirty) {
+    meta.classList.remove('hide-date', 'hide-time', 'hide-location')
+  }
+  const needHideDate = dirty.filter(meta => meta.scrollWidth > meta.clientWidth)
+  for (const meta of needHideDate) meta.classList.add('hide-date')
+
+  const needHideTime = needHideDate.filter(meta => meta.scrollWidth > meta.clientWidth)
+  for (const meta of needHideTime) meta.classList.add('hide-time')
+
+  const needHideLocation = needHideTime.filter(meta => meta.scrollWidth > meta.clientWidth)
+  for (const meta of needHideLocation) meta.classList.add('hide-location')
+
+  for (const meta of dirty) measuredMetas.add(meta)
+}
+
+const adjustMetaOverflow = (force = false) => {
   nextTick(() => {
-    const container = chatMessagesRef.value
-    if (!container) return
-    const metas = container.querySelectorAll('.chat-message-meta')
-    for (const meta of metas) {
-      meta.classList.remove('hide-date', 'hide-time', 'hide-location')
-      if (meta.scrollWidth <= meta.clientWidth) continue
-      meta.classList.add('hide-date')
-      if (meta.scrollWidth <= meta.clientWidth) continue
-      meta.classList.add('hide-time')
-      if (meta.scrollWidth <= meta.clientWidth) continue
-      meta.classList.add('hide-location')
+    if (typeof requestAnimationFrame !== 'function') {
+      runAdjustMetaOverflow(force)
+      return
     }
+    if (metaFrameId !== null && !force) return
+    if (metaFrameId !== null) cancelAnimationFrame(metaFrameId)
+    metaFrameId = requestAnimationFrame(() => {
+      metaFrameId = null
+      runAdjustMetaOverflow(force)
+    })
   })
 }
 
 let metaResizeObserver = null
+const onWindowResize = () => adjustMetaOverflow(true)
 
 onMounted(() => {
   restoreScrollPosition()
@@ -739,13 +949,21 @@ onMounted(() => {
   detectGeo()
   adjustMetaOverflow()
   if (chatMessagesRef.value && typeof ResizeObserver !== 'undefined') {
-    metaResizeObserver = new ResizeObserver(() => adjustMetaOverflow())
+    metaResizeObserver = new ResizeObserver(() => adjustMetaOverflow(true))
     metaResizeObserver.observe(chatMessagesRef.value)
   }
-  window.addEventListener('resize', adjustMetaOverflow)
+  window.addEventListener('resize', onWindowResize)
 })
 
 onUnmounted(() => {
+  if (scrollFrameId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(scrollFrameId)
+    scrollFrameId = null
+  }
+  if (metaFrameId !== null && typeof cancelAnimationFrame === 'function') {
+    cancelAnimationFrame(metaFrameId)
+    metaFrameId = null
+  }
   if (scrollSaveTimer) {
     clearTimeout(scrollSaveTimer)
     scrollSaveTimer = null
@@ -756,7 +974,7 @@ onUnmounted(() => {
     metaResizeObserver.disconnect()
     metaResizeObserver = null
   }
-  window.removeEventListener('resize', adjustMetaOverflow)
+  window.removeEventListener('resize', onWindowResize)
 })
 
 const getOldestMessageId = () => (props.messages.length ? props.messages[0].id : '')
@@ -764,49 +982,82 @@ let lastOldestId = getOldestMessageId()
 let scrollAnchor = null
 
 watch(
+  () => props.isLoadingMore,
+  (loading) => {
+    if (!loading && awaitingCatchup) {
+      awaitingCatchup = false
+      nextTick(() => applyInitialScrollPosition())
+    }
+  }
+)
+
+watch(
   () => props.messages,
   (newList, oldList = []) => {
     const newLen = newList.length
     const oldLen = oldList.length
     const newOldestId = newLen ? newList[0].id : ''
-    const olderPrepended = !!lastOldestId && newOldestId && newOldestId !== lastOldestId
-      && newList.some(m => m.id === lastOldestId) && newLen > oldLen
 
-    if (!isReady.value) {
+    if (!hasInitializedPosition) {
+      if (awaitingCatchup && newOldestId === lastOldestId && props.isLoadingMore) {
+        recomputeUnreadFromLastSeen()
+        return
+      }
       lastOldestId = newOldestId
+      if (newLen > 0) {
+        nextTick(() => {
+          if (awaitingCatchup) awaitingCatchup = false
+          applyInitialScrollPosition()
+          adjustMetaOverflow()
+        })
+      }
       return
     }
 
-    if (olderPrepended) {
-      const el = chatMessagesRef.value
-      if (el) {
-        const anchorEl = el.querySelector(`[data-mid="${CSS.escape(lastOldestId)}"]`)
-        scrollAnchor = anchorEl
-          ? { id: lastOldestId, prevOffset: anchorEl.offsetTop, prevScrollTop: el.scrollTop }
-          : null
+    const olderPrepended = !!lastOldestId && newOldestId && newOldestId !== lastOldestId
+      && newList.some(m => m.id === lastOldestId) && newLen > oldLen
+    const topTrimmed = !!lastOldestId && newOldestId && newOldestId !== lastOldestId
+      && !olderPrepended && oldList.some(m => m.id === newOldestId)
+
+    const el = chatMessagesRef.value
+    scrollAnchor = null
+    if (el && (olderPrepended || topTrimmed)) {
+      const anchorId = olderPrepended ? lastOldestId : newOldestId
+      const anchorEl = el.querySelector(`[data-mid="${CSS.escape(anchorId)}"]`)
+      if (anchorEl) {
+        scrollAnchor = { id: anchorId, prevOffset: getItemTop(el, anchorEl), prevScrollTop: el.scrollTop }
       }
     }
 
+    const oldIds = new Set(oldList.map(m => m.id))
+    const previousNewest = oldList[oldList.length - 1]
+    const newestTime = previousNewest ? getMessageTimestamp(previousNewest) : -Infinity
+    const newlyAppended = !olderPrepended
+      ? newList.filter(m => !oldIds.has(m.id) && getMessageTimestamp(m) >= newestTime)
+      : []
+    const ownConfirmed = pendingOwnScroll && props.currentUserId
+      && newlyAppended.some(m => m.userId === props.currentUserId)
+
     nextTick().then(() => {
-      const el = chatMessagesRef.value
-      if (olderPrepended && el && scrollAnchor) {
-        const anchorEl = el.querySelector(`[data-mid="${CSS.escape(scrollAnchor.id)}"]`)
+      const container = chatMessagesRef.value
+      if (ownConfirmed) {
+        pendingOwnScroll = false
+        if (container) container.scrollTop = container.scrollHeight
+        if (newLen) markMessageSeen(newList[newLen - 1])
+        unreadCount.value = 0
+        isNearBottom.value = true
+      } else if (container && scrollAnchor) {
+        const anchorEl = container.querySelector(`[data-mid="${CSS.escape(scrollAnchor.id)}"]`)
         if (anchorEl) {
-          const delta = anchorEl.offsetTop - scrollAnchor.prevOffset
-          el.scrollTop = scrollAnchor.prevScrollTop + delta
+          const delta = getItemTop(container, anchorEl) - scrollAnchor.prevOffset
+          container.scrollTop = Math.max(0, scrollAnchor.prevScrollTop + delta)
         }
         scrollAnchor = null
-      } else if (autoScrollPending.value) {
-        if (el) el.scrollTop = el.scrollHeight
-        lastSeenMessageId.value = newList[newList.length - 1]?.id || ''
-        try { localStorage.setItem(SEEN_MESSAGE_KEY, lastSeenMessageId.value) } catch {}
-        unreadCount.value = 0
-      } else if (!olderPrepended) {
-        const oldIds = new Set(oldList.map(message => message.id))
-        const previousNewest = oldList[oldList.length - 1]
-        const newestTime = previousNewest ? new Date(previousNewest.createdAt).getTime() : -Infinity
-        unreadCount.value += newList.filter(message => !oldIds.has(message.id)
-          && new Date(message.createdAt).getTime() >= newestTime).length
+        isNearBottom.value = isAtBottom()
+        recomputeUnreadFromLastSeen()
+      } else {
+        isNearBottom.value = isAtBottom()
+        recomputeUnreadFromLastSeen()
       }
       lastOldestId = newOldestId
       adjustMetaOverflow()
@@ -817,7 +1068,7 @@ watch(
 
 watch(
   () => props.profiles,
-  () => adjustMetaOverflow(),
+  () => adjustMetaOverflow(true),
   { deep: true }
 )
 
@@ -928,9 +1179,11 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   display: flex;
 }
 .chat-messages {
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 0.8rem;
   display: flex;
   flex-direction: column;
@@ -1184,10 +1437,11 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
+  min-width: 32px;
   height: 32px;
-  padding: 0;
-  border-radius: 50%;
+  padding: 0 7px;
+  box-sizing: border-box;
+  border-radius: 999px;
   color: #fff;
   background: rgba(57, 197, 187, 0.88);
   border: 1px solid rgba(57, 197, 187, 0.95);
@@ -1214,22 +1468,6 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   color: rgba(255, 210, 210, 0.95);
   background: rgba(244, 67, 54, 0.16);
   border: 1px solid rgba(244, 67, 54, 0.28);
-}
-.chat-failed-draft {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-.chat-failed-draft > span {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.chat-failed-draft > .action-btn {
-  flex-shrink: 0;
-  padding: 0.25rem 0.55rem;
 }
 .chat-form { display: flex; gap: 0.6rem; align-items: center; }
 .chat-input-wrapper {

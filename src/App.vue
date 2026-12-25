@@ -45,6 +45,7 @@
 import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useFullscreen } from '@vueuse/core'
 import 'aplayer/dist/APlayer.min.css'
+import { preloadVideos } from './utils/cache.js'
 import { setAPlayerInstance, setHoveringUI, isHoveringUI } from './utils/eventBus.js'
 import { isListSwitchSuppressed, installAPlayerErrorGuard } from './utils/aplayerReset.js'
 import { useMusic } from './composables/useMusic.js'
@@ -370,6 +371,13 @@ watch(showControls, (newValue) => {
 })
 
 onMounted(() => {
+  const preloadAllVideos = async () => {
+    try {
+      await preloadVideos(videos.filter(u => u !== videoSlots.value[0].src))
+    } catch (error) {
+      console.error('视频预加载失败:', error)
+    }
+  }
   let APlayerCtor = null
   const loadAPlayer = async () => {
     try {
@@ -549,6 +557,7 @@ onMounted(() => {
     }
   }
   document.addEventListener('visibilitychange', handleMediaSessionVisibilityChange)
+  preloadAllVideos()
   loadAPlayer()
 })
 

@@ -114,19 +114,32 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   return { state, values, calls, mounted, scope, countdowns, authLoggedIn, authUserId, authToken, getCalendar: () => calendar }
 }
 
-test('idle-hide switch and restored timer mode/volume persist without errors', async () => {
-  const f = fixture()
+test('idle-hide switch and restored timer mode persist locally while notificationVolume stays device-local', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const f = fixture({ loggedIn: true, owner: 'B' })
   try {
     f.state.hidePomodoroOnIdle.value = true
     await vue.nextTick()
     assert.equal(settings.getPomodoroSettings().hidePomodoroOnIdle, true)
+    f.state.notificationVolume.value = 0.8
+    await vue.nextTick()
+    t.mock.timers.tick(3000)
+    assert.equal(settings.getPomodoroSettings().notificationVolume, 0.8)
+    assert.equal(f.calls.sync, 1)
+
     f.state.applyRemoteData({ settings: { timerMode: 'stopwatch', notificationVolume: 0.2 } })
     await vue.nextTick()
     assert.equal(f.state.timerMode.value, 'stopwatch')
-    assert.equal(f.state.notificationVolume.value, 0.2)
+    assert.equal(f.state.notificationVolume.value, 0.8)
     assert.equal(settings.getPomodoroSettings().timerMode, 'stopwatch')
-    assert.equal(settings.getPomodoroSettings().notificationVolume, 0.2)
+    assert.equal(settings.getPomodoroSettings().notificationVolume, 0.8)
     assert.deepEqual(f.countdowns.value, [])
+
+    f.state.notificationVolume.value = 0.4
+    await vue.nextTick()
+    t.mock.timers.tick(3000)
+    assert.equal(f.calls.sync, 1)
+    assert.equal(Object.hasOwn(f.state.withCountdownsSettings(), 'notificationVolume'), false)
   } finally { f.scope.stop() }
 })
 
@@ -292,17 +305,16 @@ test('crossing midnight resets today while keeping total study time', t => {
   } finally { f.scope.stop() }
 })
 
-test('logout stashes offline user data, clears screen, and re-login restores user stash while clean unowned login resets stale baseline', async () => {
+test('logout keeps screen data intact, switching to another account isolates and stashes previous user, and re-login restores stash', async () => {
   const f = fixture({ loggedIn: true, owner: 'A' })
   try {
     f.authUserId.value = 'A'
     f.state.studyStats.totalStudyTime = 300
     f.state.todos.value = [{ id: 'todo-a', text: 'Offline A', completed: false, pinned: false }]
     await f.state.handleLogout()
-    assert.equal(f.state.studyStats.totalStudyTime, 0)
-    assert.deepEqual(f.state.todos.value, [])
-    assert.deepEqual(f.getCalendar(), { dailyLog: {}, plans: {} })
-    assert.equal(f.values.get('study_data_owner_id') ?? null, null)
+    assert.equal(f.state.studyStats.totalStudyTime, 300)
+    assert.equal(f.state.todos.value[0].id, 'todo-a')
+    assert.equal(f.values.get('study_data_owner_id'), 'A')
 
     const flushAsync = async () => {
       for (let i = 0; i < 6; i++) await Promise.resolve()
@@ -314,6 +326,8 @@ test('logout stashes offline user data, clears screen, and re-login restores use
     await flushAsync()
     assert.equal(f.calls.resetBaseline, 1)
     assert.equal(f.values.get('study_data_owner_id'), 'B')
+    assert.equal(f.state.studyStats.totalStudyTime, 0)
+    assert.deepEqual(f.state.todos.value, [])
 
     await f.state.handleLogout()
     f.calls.syncLogins.length = 0
@@ -344,23 +358,28 @@ test('triggerSync called while loadAccountData is in flight flushes once account
   } finally { f.scope.stop() }
 })
 
-test('quota failure during logout preserves disk data and recovers from in-memory stash on re-login', async () => {
+test('quota failure during account switch preserves disk data and recovers A from in-memory stash on re-login', async () => {
   const f = fixture({ loggedIn: true, owner: 'A' })
   try {
     f.authUserId.value = 'A'
     f.values.set('study_stats', JSON.stringify({ totalStudyTime: 240, totalPomodoros: 3, todayStudyTime: 240, todayPomodoros: 3, lastDate: f.state.getToday() }))
     f.state.studyStats.totalStudyTime = 240
     f.state.todos.value = [{ id: 'q1', text: 'Quota A', completed: false, pinned: false }]
+    await f.state.handleLogout()
 
     const origSetItem = localStorage.setItem
     localStorage.setItem = () => { throw new Error('QuotaExceededError') }
-    await f.state.handleLogout()
+    f.authToken.value = 'token-b'
+    f.authLoggedIn.value = true
+    f.authUserId.value = 'B'
+    for (let i = 0; i < 6; i++) await Promise.resolve()
     assert.equal(f.state.studyStats.totalStudyTime, 0)
     assert.deepEqual(f.state.todos.value, [])
     assert.equal(f.values.get('study_data_owner_id'), 'A')
     assert.equal(JSON.parse(f.values.get('study_stats')).totalStudyTime, 240)
 
     localStorage.setItem = origSetItem
+    await f.state.handleLogout()
     f.calls.syncLogins.length = 0
     f.authToken.value = 'token-a'
     f.authLoggedIn.value = true

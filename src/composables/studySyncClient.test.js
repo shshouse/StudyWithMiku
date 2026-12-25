@@ -250,6 +250,19 @@ test('stats gained while login fetch is pending remain in applied result', async
   assert.equal(remote.data.stats.totalStudyTime, 180)
 })
 
+test('returning account with remote study progress triggers welcome toast even when local matches remote, while empty account stays silent', async () => {
+  const remote = server(120), storage = memory()
+  const c = client(remote, storage)
+  const first = await login(c, 120)
+  assert.equal(first.autoMerged, true)
+  const second = await login(client(remote, storage), 120)
+  assert.equal(second.autoMerged, true)
+
+  const emptyRemote = server(0)
+  const emptyRes = await login(client(emptyRemote, memory()), 0)
+  assert.equal(emptyRes.autoMerged, false)
+})
+
 test('queued stats and calendar saves preserve remote increments and second local snapshot', async () => {
   const remote = server(), storage = memory()
   const c = client(remote, storage)
