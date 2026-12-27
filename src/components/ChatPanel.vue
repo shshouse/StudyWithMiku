@@ -1039,8 +1039,10 @@ watch(
       : []
     const ownConfirmed = pendingOwnScroll && props.currentUserId
       && newlyAppended.some(m => m.userId === props.currentUserId)
+    // 只有上一条最新消息已经看过（未读为 0）且仍停在最新位置、页面可见时才跟随；
+    // 有未读（包括在历史位置看不到下面的消息）时不自动拉到底。
     const autoFollowIncoming = !ownConfirmed && newlyAppended.length > 0
-      && isAtBottom() && isPageVisible()
+      && unreadCount.value === 0 && isAtBottom() && isPageVisible()
 
     nextTick().then(() => {
       const container = chatMessagesRef.value

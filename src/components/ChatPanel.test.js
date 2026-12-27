@@ -97,7 +97,7 @@ const mountPanel = async (t, { storedEntries = [], containerOptions, ...values }
   return { state, props, container, stored }
 }
 
-test('incoming messages auto-scroll when the user is already at the bottom and the page is visible', async t => {
+test('incoming messages auto-scroll when the previous latest was seen, at bottom, and page is visible', async t => {
   const list = Array.from({ length: 10 }, (_, i) => message(i + 1))
   const { state, props, container } = await mountPanel(t, { messages: list })
   assert.equal(container.scrollTop, container.scrollHeight)
@@ -113,6 +113,25 @@ test('incoming messages auto-scroll when the user is already at the bottom and t
   assert.equal(state.unreadCount, 0)
   assert.equal(state.unreadBadgeText, '0')
   assert.equal(state.showJumpToBottom, false)
+})
+
+test('incoming messages do not auto-scroll when the user has unseen messages', async t => {
+  const list = Array.from({ length: 10 }, (_, i) => message(i + 1))
+  const m3 = message(3)
+  const { state, props, container } = await mountPanel(t, {
+    messages: list,
+    storedEntries: [
+      ['study_chat_last_seen_id', JSON.stringify({ id: m3.id, ts: Date.parse(m3.createdAt) })],
+    ],
+  })
+  assert.ok(state.unreadCount > 0)
+  const atBottomScrollTop = container.scrollHeight - container.clientHeight
+  container.scrollTop = atBottomScrollTop
+  // Deliberately skip handleScroll: physically at the bottom, but the unread backlog is still unseen.
+  props.messages = [...list, message(11)]
+  await settle()
+  assert.equal(container.scrollTop, atBottomScrollTop)
+  assert.equal(state.showJumpToBottom, true)
 })
 
 test('incoming messages keep the reading position while the page is hidden', async t => {
