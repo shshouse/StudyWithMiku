@@ -73,7 +73,7 @@ const mountPanel = async (t, { storedEntries = [], containerOptions, ...values }
     setItem: (key, value) => stored.set(key, String(value)),
     removeItem: key => stored.delete(key),
   })
-  replaceGlobal(t, 'document', { addEventListener() {}, removeEventListener() {} })
+  replaceGlobal(t, 'document', { addEventListener() {}, removeEventListener() {}, visibilityState: 'visible' })
   replaceGlobal(t, 'window', { addEventListener() {}, removeEventListener() {} })
   replaceGlobal(t, 'CSS', { escape: value => value })
   const props = Vue.reactive({
@@ -97,7 +97,7 @@ const mountPanel = async (t, { storedEntries = [], containerOptions, ...values }
   return { state, props, container, stored }
 }
 
-test('incoming messages from others never auto-scroll even when already at bottom', async t => {
+test('incoming messages auto-scroll when the user is already at the bottom and the page is visible', async t => {
   const list = Array.from({ length: 10 }, (_, i) => message(i + 1))
   const { state, props, container } = await mountPanel(t, { messages: list })
   assert.equal(container.scrollTop, container.scrollHeight)
@@ -106,6 +106,22 @@ test('incoming messages from others never auto-scroll even when already at botto
   container.scrollTop = atBottomScrollTop
   state.handleScroll()
   assert.equal(state.showJumpToBottom, false)
+
+  props.messages = [...list, message(11)]
+  await settle()
+  assert.equal(container.scrollTop, container.scrollHeight)
+  assert.equal(state.unreadCount, 0)
+  assert.equal(state.unreadBadgeText, '0')
+  assert.equal(state.showJumpToBottom, false)
+})
+
+test('incoming messages keep the reading position while the page is hidden', async t => {
+  const list = Array.from({ length: 10 }, (_, i) => message(i + 1))
+  const { state, props, container } = await mountPanel(t, { messages: list })
+  const atBottomScrollTop = container.scrollHeight - container.clientHeight
+  container.scrollTop = atBottomScrollTop
+  state.handleScroll()
+  document.visibilityState = 'hidden'
 
   props.messages = [...list, message(11)]
   await settle()
@@ -195,7 +211,7 @@ test('offline backlog over 99 fetches catchup page, shows 99+, and counts down l
   assert.equal(state.showJumpToBottom, false)
 })
 
-test('new messages count as unread when the retained window stays at 500 without losing read position', async t => {
+test('new messages count as unread while hidden when the retained window stays at 500 without losing read position', async t => {
   const list = Array.from({ length: 500 }, (_, n) => message(n + 1))
   const { state, props, container } = await mountPanel(t, {
     messages: list,
@@ -204,6 +220,7 @@ test('new messages count as unread when the retained window stays at 500 without
     ],
   })
   assert.equal(state.unreadCount, 0)
+  document.visibilityState = 'hidden'
   const beforeScrollTop = container.scrollTop
   props.messages = [...props.messages.slice(1), message(501)]
   await settle()
@@ -234,6 +251,7 @@ test('scrolling up past read messages does not inflate unreadCount or move lastS
 
   props.messages = [...list, message(11), message(12)]
   await settle()
+  assert.equal(container.scrollTop, 0)
   assert.equal(state.unreadCount, 2)
 
   // Scroll down so m-11 (index 10, bottom=440) is visible => scrollTop=240

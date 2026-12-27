@@ -477,6 +477,8 @@ const isAtBottom = () => {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= SCROLL_BOTTOM_THRESHOLD
 }
 
+const isPageVisible = () => typeof document === 'undefined' || document.visibilityState !== 'hidden'
+
 const getMessageTimestamp = (message) => {
   if (!message?.createdAt) return 0
   const ts = Date.parse(message.createdAt)
@@ -1037,11 +1039,13 @@ watch(
       : []
     const ownConfirmed = pendingOwnScroll && props.currentUserId
       && newlyAppended.some(m => m.userId === props.currentUserId)
+    const autoFollowIncoming = !ownConfirmed && newlyAppended.length > 0
+      && isAtBottom() && isPageVisible()
 
     nextTick().then(() => {
       const container = chatMessagesRef.value
-      if (ownConfirmed) {
-        pendingOwnScroll = false
+      if (ownConfirmed || autoFollowIncoming) {
+        if (ownConfirmed) pendingOwnScroll = false
         if (container) container.scrollTop = container.scrollHeight
         if (newLen) markMessageSeen(newList[newLen - 1])
         unreadCount.value = 0
