@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { ref } from 'vue'
 
 const store = new Map()
 globalThis.localStorage = {
@@ -87,6 +88,32 @@ test('a message that never gets confirmed becomes a failed draft without persist
   assert.deepEqual(outbox.pendingMessages.value, [])
   assert.deepEqual(outbox.failedDrafts.value.map(item => item.content), ['发不出去'])
   assert.deepEqual(JSON.parse(store.get('chat_outbox_v1')), [])
+})
+
+test('late confirmation of a retained failed draft keeps its original timestamp', t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1700000000000 })
+  store.clear()
+  const sent = []
+  const outbox = createOutbox(sent)
+  outbox.enqueue('delayed')
+  const sentAt = outbox.pendingMessages.value[0].createdAt
+  for (let attempt = 0; attempt < 3; attempt++) t.mock.timers.tick(10000)
+  assert.equal(outbox.failedDrafts.value.length, 1)
+  assert.equal(outbox.confirm(sent[0].clientId).createdAt, sentAt)
+  assert.deepEqual(outbox.failedDrafts.value, [])
+})
+
+test('retained drafts stay with the composer that sent them', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  store.clear()
+  const sender = ref('first')
+  const outbox = createOutbox([], { currentUserId: () => sender.value })
+  outbox.enqueue('unfinished')
+  for (let i = 0; i < 3; i++) t.mock.timers.tick(10000)
+  sender.value = 'second'
+  assert.deepEqual(outbox.failedDrafts.value, [])
+  sender.value = 'first'
+  assert.equal(outbox.failedDrafts.value[0].content, 'unfinished')
 })
 
 test('timeout exhaustion advances to the next queued message', t => {

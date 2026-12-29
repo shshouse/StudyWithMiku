@@ -164,12 +164,29 @@
       </transition>
     </div>
     <div v-if="chatError || localFailedError" class="chat-error">{{ chatError || localFailedError }}</div>
+    <div v-if="failedMessages.length" class="chat-error chat-failed-drafts" aria-live="polite">
+      <div v-for="draft in failedMessages" :key="draft.clientId" class="chat-failed-draft">
+        <span class="chat-replying-text" :title="draft.text">
+          {{ draft.error || '发送失败' }}：{{ draft.replyToId ? '[回复] ' : '' }}{{ getReplySummary(draft.content) }}
+        </span>
+        <button
+          v-if="draft.isSticker"
+          type="button" class="action-btn"
+          :disabled="!isConnected || !isAuthenticated"
+          @click="retryFailedSticker(draft)"
+        >重试</button>
+        <button v-else type="button" class="action-btn" :disabled="!canRestoreDraft" @click="restoreFailedDraft(draft)">恢复</button>
+        <button type="button" class="action-btn" @click="dismissFailed?.(draft.clientId)">丢弃</button>
+      </div>
+      <div v-if="!canRestoreDraft && failedMessages.some(draft => !draft.isSticker)">发送或清空当前内容并取消回复后可恢复</div>
+    </div>
     <div v-if="replyingTo" class="chat-replying-bar">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="9 14 4 9 9 4"></polyline>
         <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
       </svg>
-      <span class="chat-replying-text">回复 <b>{{ resolveUsername(replyingTo) || '游客' }}</b>：{{ getReplySummary(replyingTo.content) }}</span>
+      <span v-if="replyingTo.content" class="chat-replying-text">回复 <b>{{ resolveUsername(replyingTo) || '游客' }}</b>：{{ getReplySummary(replyingTo.content) }}</span>
+      <span v-else class="chat-replying-text">回复：原消息未加载</span>
       <button
         type="button"
         class="chat-replying-cancel"
@@ -210,6 +227,8 @@
           maxlength="500"
           :placeholder="isLoggedIn ? '输入消息...' : '登录后可以发言'"
           :disabled="!isConnected || !isLoggedIn || !isAuthenticated"
+          @compositionstart="isComposing = true"
+          @compositionend="isComposing = false"
           @input="onChatInput"
         />
         <transition name="sticker-pop">
@@ -241,7 +260,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
+import { ref, reactive, computed, nextTick, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import { STICKER_IDS, getStickerId, getStickerUrl, buildStickerMessage } from '../data/stickers.js'
 import { parseMusicShareMessage, parseCountdownShareMessage, buildPicUrl } from '../data/musicShare.js'
 import { getActiveMetingApi } from '../services/meting.js'
@@ -291,6 +310,7 @@ const AVATAR_COLORS = [
 ]
 
 const chatInput = ref('')
+const isComposing = ref(false)
 const chatMessagesRef = ref(null)
 const isNearBottom = ref(true)
 const isReady = ref(false)
@@ -587,6 +607,19 @@ const jumpToBottom = () => {
   saveScrollPosition()
 }
 
+const firstVisibleAnchor = (el) => {
+  const viewportTop = el.scrollTop
+  const viewportBottom = viewportTop + el.clientHeight
+  for (const item of el.querySelectorAll('[data-mid]')) {
+    const top = getItemTop(el, item)
+    if (top >= viewportBottom) break
+    if (top + item.offsetHeight > viewportTop) {
+      return { id: item.dataset.mid, offset: top - viewportTop }
+    }
+  }
+  return null
+}
+
 let scrollSaveTimer = null
 const saveScrollPosition = () => {
   const el = chatMessagesRef.value
@@ -596,7 +629,7 @@ const saveScrollPosition = () => {
     localStorage.setItem(
       SCROLL_STORAGE_KEY,
       JSON.stringify({
-        scrollTop: el.scrollTop,
+        anchor: atBottom ? null : firstVisibleAnchor(el),
         wasAtBottom: atBottom,
         lastSeenId: lastSeenMessageId.value,
         lastSeenTs: lastSeenTimestamp.value,
@@ -615,6 +648,7 @@ const triggerLoadMore = () => {
 }
 
 let previousScrollTop = Infinity
+let restoredScrollTop = null
 
 const getLastVisibleMessageId = () => {
   const el = chatMessagesRef.value
@@ -674,6 +708,9 @@ const syncScrollState = () => {
   const el = chatMessagesRef.value
   if (!el) return
   const currentScrollTop = el.scrollTop
+  // 浏览器可能在恢复完成后才派发 scroll，甚至合并到下一帧。位置真正变化后才按阅读处理。
+  if (currentScrollTop === restoredScrollTop) return
+  restoredScrollTop = null
   const atBottom = isAtBottom()
   isNearBottom.value = atBottom
   if (atBottom) {
@@ -713,8 +750,19 @@ const handleScroll = () => {
 let hasInitializedPosition = false
 let catchupRequested = false
 let awaitingCatchup = false
-let savedScrollCache = null
+let savedAnchor = null
 let pendingOwnScroll = false
+
+const getAnchorScrollTop = (el) => {
+  if (!savedAnchor) return null
+  const item = el.querySelector(`[data-mid="${CSS.escape(savedAnchor.id)}"]`)
+  if (!item?.offsetHeight) return null
+  // 换行或窗口尺寸变化后，不能用旧偏移把锚点本身滚出视口。
+  const offset = savedAnchor.offset > -item.offsetHeight && savedAnchor.offset < el.clientHeight
+    ? savedAnchor.offset : 0
+  const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+  return Math.min(maxScroll, Math.max(0, getItemTop(el, item) - offset))
+}
 
 const applyInitialScrollPosition = () => {
   const el = chatMessagesRef.value
@@ -722,7 +770,7 @@ const applyInitialScrollPosition = () => {
   if (!el || !msgs.length) return
 
   const hasPersistedSeen = Boolean(lastSeenMessageId.value || lastSeenTimestamp.value)
-  if (!hasPersistedSeen && !savedScrollCache) {
+  if (!hasPersistedSeen && !savedAnchor) {
     el.scrollTop = el.scrollHeight
     markMessageSeen(msgs[msgs.length - 1])
     unreadCount.value = 0
@@ -743,21 +791,19 @@ const applyInitialScrollPosition = () => {
     }
   }
 
-  if (idx >= 0) {
-    const restoredScrolledUp = savedScrollCache && savedScrollCache.wasAtBottom === false && Number.isFinite(savedScrollCache.scrollTop)
-    if (restoredScrolledUp) {
-      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-      el.scrollTop = Math.min(Math.max(0, savedScrollCache.scrollTop), maxScroll)
+  const anchorTop = getAnchorScrollTop(el)
+  if (anchorTop !== null) {
+    el.scrollTop = anchorTop
+  } else if (idx >= 0) {
+    // 消息不在新窗口内，或旧版本只记录了绝对像素时，回到已读边界。
+    const targetEl = el.querySelector(`[data-mid="${CSS.escape(msgs[idx].id)}"]`)
+    if (targetEl && typeof targetEl.offsetTop === 'number' && typeof targetEl.offsetHeight === 'number') {
+      const targetBottom = getItemTop(el, targetEl) + targetEl.offsetHeight
+      el.scrollTop = Math.max(0, targetBottom - el.clientHeight)
+    } else if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+      targetEl.scrollIntoView({ block: 'end' })
     } else {
-      const targetEl = el.querySelector(`[data-mid="${CSS.escape(msgs[idx].id)}"]`)
-      if (targetEl && typeof targetEl.offsetTop === 'number' && typeof targetEl.offsetHeight === 'number') {
-        const targetBottom = getItemTop(el, targetEl) + targetEl.offsetHeight
-        el.scrollTop = Math.max(0, targetBottom - el.clientHeight)
-      } else if (targetEl && typeof targetEl.scrollIntoView === 'function') {
-        targetEl.scrollIntoView({ block: 'end' })
-      } else {
-        el.scrollTop = el.scrollHeight
-      }
+      el.scrollTop = 0
     }
   } else {
     el.scrollTop = 0
@@ -766,6 +812,7 @@ const applyInitialScrollPosition = () => {
   isNearBottom.value = isAtBottom()
   recomputeUnreadFromLastSeen()
   previousScrollTop = el.scrollTop
+  restoredScrollTop = el.scrollTop
   hasInitializedPosition = true
   isReady.value = true
 }
@@ -783,8 +830,10 @@ const restoreScrollPosition = async () => {
     const raw = localStorage.getItem(SCROLL_STORAGE_KEY)
     if (raw) {
       const saved = JSON.parse(raw)
-      if (saved && Number.isFinite(saved.scrollTop)) {
-        savedScrollCache = saved
+      if (saved && typeof saved.wasAtBottom === 'boolean') {
+        if (!saved.wasAtBottom && typeof saved.anchor?.id === 'string' && Number.isFinite(saved.anchor.offset)) {
+          savedAnchor = saved.anchor
+        }
         if (saved.lastSeenId) {
           const msgs = props.messages
           const savedIdx = msgs.findIndex(m => m.id === saved.lastSeenId)
@@ -804,47 +853,56 @@ const restoreScrollPosition = async () => {
   }
 }
 
-const submit = () => {
+const sendPayload = (payload) => {
   if (!props.isLoggedIn) {
     emit('login')
-    return
+    return false
   }
+  if (!payload || !props.sendMessage(payload, geoLocation.value)) return false
+  localFailedError.value = ''
+  pendingOwnScroll = true
+  const msgs = props.messages
+  if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
+  unreadCount.value = 0
+  scrollChatToBottom()
+  return true
+}
+
+const submit = () => {
   const content = chatInput.value.trim()
-  if (!content) return
   const payload = replyingTo.value ? buildReplyMessage(replyingTo.value.id, content) : content
-  if (props.sendMessage(payload, geoLocation.value)) {
-    localFailedError.value = ''
+  if (sendPayload(payload)) {
     replyingTo.value = null
     chatInput.value = ''
-    pendingOwnScroll = true
-    const msgs = props.messages
-    if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
-    unreadCount.value = 0
-    scrollChatToBottom()
   }
 }
 
-watch(
-  () => props.failedDrafts,
-  (drafts) => {
-    const item = drafts[0]
-    if (!item) return
-    props.dismissFailed?.(item.clientId)
-    if (item.error) localFailedError.value = item.error
-    const parsed = parseReplyMessage(item.content)
-    const text = parsed ? parsed.text : item.content
-    if (!text || text.startsWith('[sticker:')) return
-    if (!chatInput.value.trim()) {
-      chatInput.value = text
-      if (parsed?.replyToId) {
-        const target = findMessageById(parsed.replyToId)
-        if (target) replyingTo.value = target
-      }
-    }
-    nextTick(() => chatInputRef.value?.focus())
-  },
-  { deep: true }
-)
+const failedMessages = computed(() => props.failedDrafts.map(draft => {
+  const reply = parseReplyMessage(draft.content)
+  const text = reply?.text ?? draft.content
+  return { ...draft, text, replyToId: reply?.replyToId, isSticker: getStickerId(text) !== null }
+}))
+
+// 输入法组词期间 v-model 可能仍为空；已选的回复也属于正在撰写的内容。
+const canRestoreDraft = computed(() => !chatInput.value && !replyingTo.value && !isComposing.value)
+const restoreFailedDraft = (draft) => {
+  if (!canRestoreDraft.value || !draft.text || draft.isSticker) return
+  replyingTo.value = draft.replyToId ? findMessageById(draft.replyToId) || { id: draft.replyToId } : null
+  chatInput.value = draft.text
+  localFailedError.value = draft.error || ''
+  props.dismissFailed?.(draft.clientId)
+  nextTick(() => chatInputRef.value?.focus())
+}
+
+const retryFailedSticker = (draft) => {
+  if (sendPayload(draft.content)) props.dismissFailed?.(draft.clientId)
+}
+
+// 只自动回填刚失败的消息；清空输入、发出下一条或丢弃其他草稿都不会触发回填。
+watch(failedMessages, (drafts, previous = []) => {
+  const added = drafts.find(draft => !draft.isSticker && !previous.some(item => item.clientId === draft.clientId))
+  if (added) restoreFailedDraft(added)
+}, { immediate: true })
 
 watch(
   () => props.chatError,
@@ -862,20 +920,7 @@ const closeStickerPanel = () => {
 }
 
 const sendSticker = (id) => {
-  if (!props.isLoggedIn) {
-    emit('login')
-    return
-  }
-  const payload = buildStickerMessage(id)
-  if (!payload) return
-  if (props.sendMessage(payload, geoLocation.value)) {
-    localFailedError.value = ''
-    pendingOwnScroll = true
-    const msgs = props.messages
-    if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
-    unreadCount.value = 0
-    scrollChatToBottom()
-  }
+  sendPayload(buildStickerMessage(id))
   closeStickerPanel()
 }
 
@@ -953,7 +998,10 @@ onMounted(() => {
     metaResizeObserver.observe(chatMessagesRef.value)
   }
   window.addEventListener('resize', onWindowResize)
+  window.addEventListener('pagehide', saveScrollPosition)
 })
+
+onBeforeUnmount(saveScrollPosition)
 
 onUnmounted(() => {
   if (scrollFrameId !== null && typeof cancelAnimationFrame === 'function') {
@@ -968,13 +1016,13 @@ onUnmounted(() => {
     clearTimeout(scrollSaveTimer)
     scrollSaveTimer = null
   }
-  saveScrollPosition()
   document.removeEventListener('click', onDocumentClick)
   if (metaResizeObserver) {
     metaResizeObserver.disconnect()
     metaResizeObserver = null
   }
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('pagehide', saveScrollPosition)
 })
 
 const getOldestMessageId = () => (props.messages.length ? props.messages[0].id : '')
@@ -1469,6 +1517,9 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   background: rgba(244, 67, 54, 0.16);
   border: 1px solid rgba(244, 67, 54, 0.28);
 }
+.chat-failed-drafts { max-height: 7rem; overflow-y: auto; }
+.chat-failed-draft { display: flex; align-items: center; gap: 0.4rem; }
+.chat-failed-draft + .chat-failed-draft { margin-top: 0.35rem; }
 .chat-form { display: flex; gap: 0.6rem; align-items: center; }
 .chat-input-wrapper {
   position: relative;
