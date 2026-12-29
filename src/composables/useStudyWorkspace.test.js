@@ -82,6 +82,24 @@ function setup({ loggedIn = true, uid = 'A', owner = '', fetchFails = false, tok
   return { workspace, auth, state, storage, values, calls }
 }
 
+test('continuous stopwatch ticks cannot starve autosave; manual sync consumes the pending save', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+  const { workspace, calls } = setup({ owner: 'A' })
+  t.after(workspace.dispose)
+  for (let i = 0; i < 60; i++) {
+    workspace.triggerSync()
+    t.mock.timers.tick(1000)
+  }
+  assert.equal(calls.pushAll, 2)
+  workspace.triggerSync()
+  await workspace.manualSync()
+  t.mock.timers.tick(3000)
+  assert.equal(calls.pushAll, 3)
+  workspace.triggerSync()
+  t.mock.timers.tick(2000)
+  assert.equal(calls.pushAll, 4)
+})
+
 test('logout preserves on-screen data and timer while switching to another account stashes A safely even under quota errors', async () => {
   const ctx = setup({ loggedIn: true, uid: 'A', owner: 'A' })
   try {

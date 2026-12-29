@@ -108,7 +108,7 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
 
   const enqueueDataPush = (stats, todos, settings, options = true) => {
     if (!auth.isLoggedIn.value) return Promise.resolve({ ok: false, snapshot: null })
-    const { notify = true, manageStatus = true } = typeof options === 'boolean'
+    const { notify = true, manageStatus = true, getSnapshot } = typeof options === 'boolean'
       ? { notify: options, manageStatus: true }
       : (options || {})
     const ticket = selectUser()
@@ -149,7 +149,9 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
           const committed = clone(snapshot)
           const isLatest = commit(committed)
           if (conflicted && notify && isLatest && onDataMerged) {
-            onDataMerged(mergeStudyData(original, { stats, todos, settings }, committed))
+            // 工作区会复制统计、替换待办及倒数日数组；入参不是响应返回时的当前值。
+            const latest = getSnapshot ? getSnapshot() : { stats, todos, settings }
+            onDataMerged(mergeStudyData(original, latest, committed))
           }
           if (manageStatus) {
             syncStatus.value = 'done'
@@ -226,13 +228,13 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     return merged
   }
 
-  const pushAll = async (stats, todos, settings, calendar) => {
+  const pushAll = async (stats, todos, settings, calendar, { getSnapshot, forcePull = false } = {}) => {
     if (!auth.isLoggedIn.value) return false
     const ticket = selectUser()
     syncStatus.value = 'syncing'
     const [dataOk, calendarOk] = await Promise.all([
-      pushData(stats, todos, settings, { manageStatus: false }),
-      calendar ? pushCalendar(calendar.dailyLog, calendar.plans) : Promise.resolve(true),
+      pushData(stats, todos, settings, { manageStatus: false, getSnapshot }),
+      calendar ? enqueueCalendarSync(calendar.dailyLog, calendar.plans, { forcePull }) : true,
     ])
     if (!current(ticket)) return false
     const ok = Boolean(dataOk && calendarOk)
@@ -245,7 +247,7 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
     || (snapshot?.stats?.totalPomodoros || 0) > 0
     || (Array.isArray(snapshot?.todos) && snapshot.todos.length > 0)
 
-  const syncOnLogin = async (stats, todos, settings) => {
+  const syncOnLogin = async (stats, todos, settings, getSnapshot = () => ({ stats, todos, settings })) => {
     const ticket = selectUser()
     const base = state.getData()
     const local = clone({ stats, todos, settings })
@@ -261,12 +263,12 @@ export function createStudySyncClient({ auth, api = '', request = (...args) => f
       const pushed = await enqueueDataPush(merged.stats, merged.todos, merged.settings, false)
       assertCurrent(ticket)
       if (!pushed.ok) throw new Error('学习数据同步失败')
-      return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, pushed.snapshot) }
+      return { autoMerged, applyRemote: mergeStudyData(local, getSnapshot(), pushed.snapshot) }
     }
     state.acknowledge(ticket, 'data', baseline)
     syncStatus.value = 'done'
     lastSyncTime.value = new Date()
-    return { autoMerged, applyRemote: mergeStudyData(local, { stats, todos, settings }, merged) }
+    return { autoMerged, applyRemote: mergeStudyData(local, getSnapshot(), merged) }
   }
 
   return { syncStatus, lastSyncTime, selectUser, resetBaseline, fetchRemoteData, pushData, fetchCalendar,

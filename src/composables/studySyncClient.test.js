@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ref } from 'vue'
 import { createStudySyncClient } from './studySyncClient.js'
+import { createStudyWorkspace } from './useStudyWorkspace.js'
 import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
 
 const copy = value => JSON.parse(JSON.stringify(value))
@@ -277,4 +278,75 @@ test('queued stats and calendar saves preserve remote increments and second loca
   await Promise.all([firstData, secondData, firstCalendar, secondCalendar])
   assert.equal(remote.data.stats.totalStudyTime, 310)
   assert.equal(remote.calendar.dailyLog['2026-11-08'].studyTime, 310)
+})
+
+// 和组件一致：统计和设置按值读取，删除待办、增删倒数日会替换数组。
+function workspaceFixture() {
+  const remote = server(), storage = memory(), auth = authFor()
+  auth.isTokenExpired = () => false
+  auth.tokenUserChanged = ref(false)
+  auth.clearTokenUserChanged = () => {}
+  storage.setItem('study_data_owner_id', 'u')
+  remote.data.todos = [{ id: 't', text: 'read' }]
+  remote.data.settings = { focusDuration: 25, countdowns: [] }
+  let local = copy(remote.data), log = copy(remote.calendar)
+  const getSnapshot = () => ({ ...local, stats: { ...local.stats }, settings: { ...local.settings }, calendar: log })
+  const applyData = snapshot => { local = snapshot }
+  const applyCalendar = snapshot => { log = snapshot }
+  const sync = client(remote, storage, { auth, request: (...args) => remote.request(...args),
+    onDataMerged: applyData, onCalendarMerged: applyCalendar })
+  const workspace = createStudyWorkspace({ auth, sync, storage, getSnapshot, applyData, applyCalendar })
+  const edit = () => {
+    local.stats = stats(180)
+    log.dailyLog['2026-11-08'].studyTime = 180
+    local.todos = []
+    local.settings = { focusDuration: 45, countdowns: [{ id: 'c', title: 'exam' }] }
+    workspace.triggerSync()
+  }
+  return { remote, sync, workspace, getSnapshot, edit }
+}
+
+for (const mode of ['login', 'conflict']) {
+  test(`${mode} preserves edits made before a delayed response and the next autosave`, async t => {
+    const { remote, workspace, getSnapshot, edit } = workspaceFixture()
+    t.after(workspace.dispose)
+    await workspace.loadAccountData()
+    if (mode === 'conflict') {
+      remote.data.stats = stats(240)
+      remote.data.revision++
+      remote.calendar = calendar(240)
+    }
+    const request = remote.request
+    let edited = false
+    remote.request = async (url, options) => {
+      const response = await request(url, options)
+      if (!edited && url.endsWith('/data')) {
+        edited = true
+        edit()
+      }
+      return response
+    }
+    if (mode === 'login') await workspace.loadAccountData()
+    else await workspace.manualSync()
+    const expected = mode === 'login' ? 180 : 300
+    assert.equal(getSnapshot().stats.totalStudyTime, expected)
+    await workspace.manualSync()
+    assert.equal(remote.data.stats.totalStudyTime, expected)
+    assert.deepEqual(remote.calendar, calendar(expected))
+    assert.deepEqual(remote.data.todos, [])
+    assert.deepEqual(remote.data.settings, { focusDuration: 45, countdowns: [{ id: 'c', title: 'exam' }] })
+  })
+}
+
+test('manual sync refreshes an unchanged local calendar without writing it back', async t => {
+  const { remote, workspace, getSnapshot, sync } = workspaceFixture()
+  t.after(workspace.dispose)
+  await workspace.loadAccountData()
+  remote.reads.length = remote.writes.length = 0
+  remote.calendar = calendar(240)
+  await workspace.manualSync()
+  assert.deepEqual(remote.reads, ['calendar'])
+  assert.ok(!remote.writes.some(w => w.kind === 'calendar'))
+  assert.deepEqual(getSnapshot().calendar, calendar(240))
+  assert.equal(sync.syncStatus.value, 'done')
 })
