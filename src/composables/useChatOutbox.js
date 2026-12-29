@@ -69,8 +69,10 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     persist()
     failedDrafts.value = [...failedDrafts.value, {
       clientId: entry.clientId,
+      userId: entry.userId,
       content: entry.content,
       location: entry.location,
+      createdAt: entry.createdAt,
       error: message,
     }]
     scheduleFlush(SEND_PACE_MS)
@@ -212,7 +214,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   return {
     pendingMessages,
-    failedDrafts,
+    failedDrafts: computed(() => failedDrafts.value.filter(item => item.userId === currentUserId())),
     enqueue,
     confirm,
     dismissFailed,
