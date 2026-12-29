@@ -28,6 +28,20 @@ test('extractPlaylistId keeps netease & tencent & plain id behavior', () => {
   })
 })
 
+test('non-playlist paths reject both query IDs and numeric fallbacks without breaking share links', () => {
+  for (const raw of [
+    'https://music.163.com/#/song?id=12345678',
+    'https://music.163.com/#/album?id=12345678',
+    'https://music.163.com/user/home?id=12345678',
+    '分享 https://music.163.com/m/song/12345678/?userid=55555555',
+    'https://y.qq.com/n/ryqq/songDetail/12345678',
+    'https://i.y.qq.com/n2/m/share/details/album.html?id=12345678',
+  ]) assert.equal(extractPlaylistId(raw).id, '', raw)
+
+  assert.equal(extractPlaylistId('分享 https://music.163.com/m/playlist?id=12345678&userid=55555555').id, '12345678')
+  assert.equal(extractPlaylistId('https://y.qq.com/share?disstid=12345678').id, '12345678')
+})
+
 test('extractPlaylistId parses Spotify playlist links, URIs, and bare IDs', () => {
   assert.deepEqual(
     extractPlaylistId('https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M?si=abcdef'),

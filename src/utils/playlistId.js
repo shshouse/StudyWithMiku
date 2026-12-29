@@ -15,6 +15,15 @@ const detectPlatform = (text) => {
 
 const isPlainId = (value) => /^\d{5,20}$/.test(value)
 
+const isNonPlaylistLink = (raw) => {
+  // 只检查路径（含网易云的 #/ 路由），不误判分享参数中的用户或单曲信息。
+  const link = raw.match(/https?:\/\/[^\s]+/i)?.[0]
+  if (!link) return false
+  const [path, hash] = link.split('#')
+  const otherRoute = /\/(?:song(?:detail|info)?|album(?:detail)?|user|artist|singer|profile|mv|video|djradio|program)(?:\.html?)?(?:\/|$)/i
+  return otherRoute.test(path.split('?')[0]) || otherRoute.test(hash?.split('?')[0] || '')
+}
+
 export const extractPlaylistId = (input) => {
   const raw = String(input || '').trim()
   if (!raw) return { id: '', platform: '', raw }
@@ -47,6 +56,10 @@ export const extractPlaylistId = (input) => {
   }
 
   if (isPlainId(raw)) return { id: raw, platform: '', raw }
+
+  if ((platform === 'netease' || platform === 'tencent') && isNonPlaylistLink(raw)) {
+    return { id: '', platform, raw }
+  }
 
   m = raw.match(/[?&#]id=(\d{5,20})/i)
   if (m) return { id: m[1], platform, raw }

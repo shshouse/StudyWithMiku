@@ -8,7 +8,10 @@ const service = dataModule(`
  export const DEFAULT_BITRATE = '320';
  export const BITRATE_OPTIONS = [];
  export const getStoredConfig = () => ({platform:'netease',id:'initial'});
- export const saveConfig = () => {};
+ export const saveConfig = (platform, id) => {
+   localStorage.setItem('music_platform', platform);
+   localStorage.setItem('music_id', id);
+ };
  export const fetchPlaylist = (...args) => globalThis.__musicTestFetch(...args);
 `)
 const url = new URL('./useMusic.js', import.meta.url)
@@ -54,4 +57,50 @@ test('bitrate change resolves only when its playlist response is ready', async (
   resolve([{ name: 'high quality', url: '/hq' }])
   assert.equal(await change, true)
   assert.equal(music.songs.value[0].url, '/hq')
+})
+
+test('bitrate changes cannot displace a pending selection or reload the previous playlist at completion', async () => {
+  const music = await fixture()
+  const calls = []
+  let finish
+  globalThis.__musicTestFetch = (platform, id, bitrate) => {
+    calls.push([platform, id, bitrate])
+    if (id === 'B' && bitrate === '320') return new Promise(resolve => { finish = resolve })
+    return [{ name: id }]
+  }
+  await music.applyCustomPlaylist('tencent', 'A')
+  const selection = music.applyCustomPlaylist('netease', 'B')
+  assert.equal(await music.setBitrate('2000'), null)
+  assert.equal(music.bitrate.value, '320')
+  assert.equal(localStorage.getItem('music_bitrate'), null)
+  finish([{ name: 'B' }])
+  await Promise.resolve()
+  assert.equal(music.loading.value, false)
+  const quality = music.setBitrate('2000')
+  assert.equal(await selection, true)
+  assert.equal(await quality, true)
+  assert.deepEqual(calls, [['tencent', 'A', '320'], ['netease', 'B', '320'], ['netease', 'B', '2000']])
+  assert.equal(music.songs.value[0].name, 'B')
+})
+
+test('default playlist replaces the current selection and stored IDs only on success', async () => {
+  const music = await fixture()
+  globalThis.__musicTestFetch = async (_, id) => [{ name: id }]
+  await music.applyCustomPlaylist('tencent', 'A')
+  const checkSelection = (platform, id) => {
+    assert.deepEqual(music.metingConfig.value, { platform, id })
+    assert.deepEqual([music.platform.value, music.playlistId.value, music.songs.value[0].name], [platform, id, id])
+    assert.deepEqual(['music_platform', 'playlist_id', 'music_id'].map(k => localStorage.getItem(k)), [platform, id, id])
+  }
+  globalThis.__musicTestFetch = async () => []
+  assert.equal(await music.resetToLocal(), false)
+  checkSelection('tencent', 'A')
+  globalThis.__musicTestFetch = async (_, id) => [{ name: id }]
+  const stale = music.resetToLocal()
+  checkSelection('tencent', 'A')
+  await music.applyCustomPlaylist('tencent', 'B')
+  assert.equal(await stale, null)
+  checkSelection('tencent', 'B')
+  assert.equal(await music.resetToLocal(), true)
+  checkSelection('netease', music.DEFAULT_PLAYLIST_ID)
 })
