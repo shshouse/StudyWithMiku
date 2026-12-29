@@ -231,62 +231,7 @@
         <polyline points="9 14 4 9 9 4"></polyline>
         <path d="M20 20v-7a4 4 0 0 0-4-4H4"></path>
       </svg>
-      <div class="chat-replying-content">
-        <span class="chat-replying-label">回复 <b>{{ resolveUsername(replyingTo) || '游客' }}</b></span>
-        <div class="chat-reply-quote chat-quote-preview" :class="getQuoteTypeClass(replyingTo)">
-          <template v-if="getMessageStickerId(replyingTo) !== null">
-            <span class="chat-quote-sticker">
-              <img
-                :src="getStickerUrl(getMessageStickerId(replyingTo))"
-                :alt="`引用表情包 ${getMessageStickerId(replyingTo)}`"
-                loading="lazy"
-                decoding="async"
-              />
-            </span>
-          </template>
-          <template v-else-if="getMessageMusicShare(replyingTo)">
-            <span class="chat-quote-music">
-              <img
-                v-if="getMessageMusicShare(replyingTo).cover"
-                :src="getMusicCover(getMessageMusicShare(replyingTo))"
-                :alt="getMessageMusicShare(replyingTo).name"
-                class="chat-quote-music-cover"
-                loading="lazy"
-                decoding="async"
-                referrerpolicy="no-referrer"
-                @error="onMusicCoverError($event)"
-              />
-              <span v-else class="chat-quote-music-cover chat-quote-music-cover-fallback" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M9 18V5l12-2v13"></path>
-                  <circle cx="6" cy="18" r="3"></circle>
-                  <circle cx="18" cy="16" r="3"></circle>
-                </svg>
-              </span>
-              <span class="chat-quote-music-info">
-                <span class="chat-quote-music-name">{{ getMessageMusicShare(replyingTo).name || '未知歌曲' }}</span>
-                <span class="chat-quote-music-playlist">{{ getMessageMusicShare(replyingTo).playlistName || '' }}</span>
-              </span>
-            </span>
-          </template>
-          <template v-else-if="getMessageCountdownShare(replyingTo)">
-            <span class="chat-quote-countdown">
-              <svg class="chat-quote-countdown-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="13" r="8"></circle>
-                <path d="M12 9v4l2.5 2.5"></path>
-                <path d="M9 2h6"></path>
-              </svg>
-              <span class="chat-quote-countdown-info">
-                <span class="chat-quote-countdown-title">{{ getMessageCountdownShare(replyingTo).title }}</span>
-                <span class="chat-quote-countdown-meta">{{ getCountdownText(getMessageContent(replyingTo)) }}</span>
-              </span>
-            </span>
-          </template>
-          <template v-else>
-            <span class="chat-reply-quote-text">{{ getReplySummary(replyingTo.content) }}</span>
-          </template>
-        </div>
-      </div>
+      <span class="chat-replying-text">回复 <b>{{ resolveUsername(replyingTo) || '游客' }}</b>：{{ getReplySummary(replyingTo.content) }}</span>
       <button
         type="button"
         class="chat-replying-cancel"
@@ -1812,7 +1757,7 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
 }
 .chat-replying-bar {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.45rem;
   padding: 0.4rem 0.65rem;
   border-radius: 8px;
@@ -1821,25 +1766,15 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   background: rgba(57, 197, 187, 0.1);
   border: 1px solid rgba(57, 197, 187, 0.28);
 }
-.chat-replying-bar > svg { flex-shrink: 0; margin-top: 0.12rem; color: rgba(57, 197, 187, 0.85); }
-.chat-replying-content {
+.chat-replying-bar > svg { flex-shrink: 0; color: rgba(57, 197, 187, 0.85); }
+.chat-replying-text {
   flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-}
-.chat-replying-label {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.chat-replying-label b { color: rgba(255, 255, 255, 0.85); font-weight: 600; }
-.chat-quote-preview {
-  max-width: 100%;
-  margin: 0;
-}
+.chat-replying-text b { color: rgba(255, 255, 255, 0.85); font-weight: 600; }
 .chat-replying-cancel {
   flex-shrink: 0;
   display: inline-flex;
