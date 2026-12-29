@@ -111,22 +111,15 @@ export function useCalendar() {
     return 4
   }
 
-  // 记录当日学习（由外部 addStudyTime/addPomodoro 调用）
-  const recordStudyTime = (seconds) => {
-    const today = getToday()
-    if (!dailyLog.value[today]) {
-      dailyLog.value[today] = { studyTime: 0, pomodoros: 0 }
-    }
-    dailyLog.value[today].studyTime += seconds
+  const recordStudyTime = (seconds, day = getToday()) => {
+    if (!dailyLog.value[day]) dailyLog.value[day] = { studyTime: 0, pomodoros: 0 }
+    dailyLog.value[day].studyTime += seconds
     saveDailyLog(dailyLog.value)
   }
 
-  const recordPomodoro = () => {
-    const today = getToday()
-    if (!dailyLog.value[today]) {
-      dailyLog.value[today] = { studyTime: 0, pomodoros: 0 }
-    }
-    dailyLog.value[today].pomodoros += 1
+  const recordPomodoro = (day = getToday()) => {
+    if (!dailyLog.value[day]) dailyLog.value[day] = { studyTime: 0, pomodoros: 0 }
+    dailyLog.value[day].pomodoros += 1
     saveDailyLog(dailyLog.value)
   }
 
@@ -142,11 +135,10 @@ export function useCalendar() {
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = formatDate(new Date(y, m, d))
       const log = dailyLog.value[dateStr]
-      if (log && log.studyTime > 0) {
-        totalTime += log.studyTime
-        totalPomodoros += log.pomodoros || 0
-        activeDays++
-      }
+      if (!log) continue
+      totalTime += log.studyTime || 0
+      totalPomodoros += log.pomodoros || 0
+      if (log.studyTime > 0) activeDays++
     }
 
     return { totalTime, totalPomodoros, activeDays }

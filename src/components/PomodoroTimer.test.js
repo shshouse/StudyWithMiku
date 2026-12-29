@@ -7,6 +7,7 @@ import * as settings from '../utils/userSettings.js'
 import * as storageUtils from '../utils/storage.js'
 import * as dateUtils from '../utils/date.js'
 import * as studyWorkspace from '../composables/useStudyWorkspace.js'
+import * as calendarModule from '../composables/useCalendar.js'
 
 const filename = new URL('./PomodoroTimer.vue', import.meta.url)
 const { descriptor } = parse(await readFile(filename, 'utf8'))
@@ -14,7 +15,7 @@ const compiled = compileScript(descriptor, { id: 'timer-regression' }).content
 
 function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChanged = false, prevTokenUser = '' } = {}) {
   const savedGlobals = Object.fromEntries(
-    ['localStorage', 'document', 'window', 'Audio'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
+    ['localStorage', 'document', 'window', 'Audio', 'Notification'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
   )
   const values = new Map()
   globalThis.localStorage = {
@@ -31,13 +32,18 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   const authToken = vue.ref(loggedIn ? 'token' : '')
   const authTokenChanged = vue.ref(tokenChanged)
   const authPrevUser = vue.ref(prevTokenUser)
-  const calls = { sync: 0, sound: 0, musicIn: 0, musicOut: 0, resetBaseline: 0, syncLogins: [] }
+  const calls = { sync: 0, sound: 0, duck: 0, notifications: [], musicIn: 0, musicOut: 0, resetBaseline: 0, syncLogins: [] }
+  globalThis.Notification = window.Notification = class {
+    static permission = 'granted'
+    constructor(title) { calls.notifications.push(title) }
+  }
   globalThis.Audio = class {
     play() { calls.sound++; return Promise.resolve() }
     pause() {}
   }
   const countdowns = vue.ref([{ id: 'old', title: 'Private A', date: '2030-01-01' }])
-  let calendar = { dailyLog: { '2026-01-01': { studyTime: 120 } }, plans: {} }
+  const calendar = calendarModule.useCalendar()
+  calendar.setCalendarData({ dailyLog: { '2026-01-01': { studyTime: 120 } }, plans: {} }, { persist: false })
   const player = { audio: { paused: false } }
   const failOr = value => fetchFails ? Promise.reject(new Error('offline')) : Promise.resolve(value)
   const modules = {
@@ -78,13 +84,13 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
           calls.syncLogins.push(JSON.parse(JSON.stringify({ stats: s, todos: t, settings: cfg })))
           return failOr({})
         },
-        syncCalendar: async localCal => failOr(localCal || calendar),
+        syncCalendar: async localCal => failOr(localCal || calendar.getCalendarData()),
         pushAll: () => { calls.sync++; return Promise.resolve(true) },
       }),
     },
     '../composables/useCountdown.js': { useCountdown: () => ({ countdowns, setCountdowns: data => { countdowns.value = data } }) },
-    '../composables/useCalendar.js': { useCalendar: () => ({ getCalendarData: () => calendar, setCalendarData: data => { calendar = data }, recordStudyTime() {}, recordPomodoro() {} }) },
-    '../composables/useCrossfade.js': { useCrossfade: () => ({ crossfadeEnabled: vue.ref(true), fadeMusicIn() { calls.musicIn++ }, fadeMusicOut() { calls.musicOut++ }, duckMusicForNotification() {} }) },
+    '../composables/useCalendar.js': calendarModule,
+    '../composables/useCrossfade.js': { useCrossfade: () => ({ crossfadeEnabled: vue.ref(true), fadeMusicIn() { calls.musicIn++ }, fadeMusicOut() { calls.musicOut++ }, duckMusicForNotification() { calls.duck++ } }) },
     '../utils/eventBus.js': { getAPlayerInstance: () => player },
     '../data/playlists.js': { recommendPlaylists: [] },
     '../data/quotes.js': { getRandomQuote: () => ({ text: 'test' }), getRandomHitokotoFromApi: async () => null },
@@ -111,7 +117,23 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
       else delete globalThis[name]
     }
   }
-  return { state, values, calls, mounted, scope, countdowns, authLoggedIn, authUserId, authToken, getCalendar: () => calendar }
+  return { state, values, calls, mounted, scope, countdowns, authLoggedIn, authUserId, authToken, getCalendar: calendar.getCalendarData }
+}
+
+function timerAt(t, localDateTime) {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: Date.parse(localDateTime) })
+  const f = fixture()
+  t.after(() => f.scope.stop())
+  f.state.setCalendarData({}, { persist: false })
+  return f
+}
+
+function resumeAfter(t, state, milliseconds) {
+  document.visibilityState = 'hidden'
+  state.handleVisibilityChange()
+  t.mock.timers.setTime(Date.now() + milliseconds)
+  document.visibilityState = 'visible'
+  state.handleVisibilityChange()
 }
 
 test('idle-hide switch and restored timer mode persist locally while notificationVolume stays device-local', async t => {
@@ -214,6 +236,46 @@ test('a delayed visible completion still notifies', t => {
   } finally { f.scope.stop() }
 })
 
+test('muted countdown skips playback and ducking but still sends the system notification', async t => {
+  const { state, calls } = timerAt(t, '2026-06-30T08:00:00')
+  state.switchMode('countdown')
+  state.countdownDuration.value = 0.1
+  state.pauseMusicDuringBreak.value = false
+  state.notificationVolume.value = 0
+  await vue.nextTick()
+  state.startTimer()
+  t.mock.timers.tick(6000)
+  t.mock.timers.tick(300)
+  assert.equal(calls.duck, 0)
+  assert.equal(calls.sound, 0)
+  assert.deepEqual(calls.notifications, ['倒计时'])
+
+  state.notificationVolume.value = 0.5
+  state.resetTimer()
+  state.startTimer()
+  const preloaded = calls.sound
+  t.mock.timers.tick(6000)
+  t.mock.timers.tick(300)
+  assert.equal(calls.duck, 1)
+  assert.equal(calls.sound, preloaded + 1)
+})
+
+test('muted pomodoro still pauses and resumes break music and sends notifications', async t => {
+  const { state, calls } = timerAt(t, '2026-06-30T08:00:00')
+  state.focusDuration.value = state.breakDuration.value = 0.1
+  state.pauseMusicDuringBreak.value = true
+  state.notificationVolume.value = 0
+  await vue.nextTick()
+  state.startTimer()
+  t.mock.timers.tick(6000)
+  assert.equal(calls.musicOut, 1)
+  t.mock.timers.tick(6300)
+  assert.equal(calls.musicIn, 1)
+  assert.equal(calls.sound, 0)
+  assert.equal(calls.duck, 0)
+  assert.deepEqual(calls.notifications, ['番茄钟', '番茄钟'])
+})
+
 test('account mismatch clears private data before a failing fetch, does not tag new owner prematurely, and stashes previous owner data', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 100000 })
   const f = fixture({ loggedIn: true, owner: 'A', fetchFails: true })
@@ -303,6 +365,92 @@ test('crossing midnight resets today while keeping total study time', t => {
     assert.equal(f.state.studyStats.totalStudyTime, 150)
     assert.equal(f.state.studyStats.lastDate, f.state.getToday())
   } finally { f.scope.stop() }
+})
+
+test('a foreground countdown splits the buffered minute at local midnight without per-tick writes', async t => {
+  const { state, values } = timerAt(t, '2026-06-30T23:59:30')
+  state.switchMode('countdown')
+  state.countdownDuration.value = 1
+  await vue.nextTick()
+  const writes = t.mock.method(localStorage, 'setItem')
+  state.startTimer()
+  for (let i = 0; i < 60; i++) t.mock.timers.tick(1000)
+  assert.deepEqual(JSON.parse(values.get('study_daily_log')), {
+    '2026-06-30': { studyTime: 30, pomodoros: 0 },
+    '2026-07-01': { studyTime: 30, pomodoros: 0 },
+  })
+  assert.equal(state.studyStats.todayStudyTime, 30)
+  assert.equal(state.studyStats.totalStudyTime, 60)
+  assert.equal(state.studyStats.lastDate, '2026-07-01')
+  assert.ok(writes.mock.callCount() <= 4)
+})
+
+test('catch-up credits the completed focus before midnight, excludes the break, and resumes today', t => {
+  const { state, values } = timerAt(t, '2026-06-30T23:30:00')
+  state.startTimer()
+  resumeAfter(t, state, 31 * 60000)
+  state.pauseTimer()
+  assert.deepEqual(JSON.parse(values.get('study_daily_log')), {
+    '2026-06-30': { studyTime: 1500, pomodoros: 1 },
+    '2026-07-01': { studyTime: 60, pomodoros: 0 },
+  })
+  assert.deepEqual(JSON.parse(values.get('study_stats')), {
+    totalStudyTime: 1560, totalPomodoros: 1, todayStudyTime: 60, todayPomodoros: 0, lastDate: '2026-07-01',
+  })
+})
+
+test('focus seconds ending at midnight belong to yesterday but the completion belongs to the new month', t => {
+  const { state, getCalendar } = timerAt(t, '2026-06-30T23:35:00')
+  state.startTimer()
+  resumeAfter(t, state, 26 * 60000)
+  assert.deepEqual(getCalendar().dailyLog, {
+    '2026-06-30': { studyTime: 1500, pomodoros: 0 },
+    '2026-07-01': { studyTime: 0, pomodoros: 1 },
+  })
+  assert.equal(state.studyStats.todayStudyTime, 0)
+  assert.equal(state.studyStats.todayPomodoros, 1)
+  assert.equal(calendarModule.useCalendar().monthStats.value.totalPomodoros, 1)
+})
+
+test('pausing and restarting focus skips the paused gap and preserves buffered seconds only once', t => {
+  const { state, getCalendar } = timerAt(t, '2026-12-31T23:59:30')
+  state.startTimer()
+  t.mock.timers.tick(11000)
+  state.pauseTimer()
+  t.mock.timers.tick(25000)
+  state.startTimer()
+  t.mock.timers.setTime(Date.now() + 67000)
+  state.pauseTimer()
+  state.resetTimer()
+  assert.deepEqual(getCalendar().dailyLog, {
+    '2026-12-31': { studyTime: 11, pomodoros: 0 },
+    '2027-01-01': { studyTime: 67, pomodoros: 0 },
+  })
+  assert.equal(state.studyStats.totalStudyTime, 78)
+  assert.equal(state.studyStats.todayStudyTime, 67)
+})
+
+test('stopwatch splits a suspended multi-day run and a delayed pause on local day boundaries', t => {
+  const { state, getCalendar } = timerAt(t, '2026-12-30T23:59:55')
+  state.switchMode('stopwatch')
+  state.startTimer()
+  t.mock.timers.tick(1000)
+  resumeAfter(t, state, Date.parse('2027-01-01T00:00:06') - Date.now())
+  state.pauseTimer()
+  t.mock.timers.setTime(Date.parse('2027-01-01T23:59:57'))
+  state.startTimer()
+  t.mock.timers.setTime(Date.now() + 5000)
+  state.pauseTimer()
+  const fullDay = (Date.parse('2027-01-01T00:00:00') - Date.parse('2026-12-31T00:00:00')) / 1000
+  assert.deepEqual(getCalendar().dailyLog, {
+    '2026-12-30': { studyTime: 5, pomodoros: 0 },
+    '2026-12-31': { studyTime: fullDay, pomodoros: 0 },
+    '2027-01-01': { studyTime: 9, pomodoros: 0 },
+    '2027-01-02': { studyTime: 2, pomodoros: 0 },
+  })
+  assert.equal(state.studyStats.todayStudyTime, 2)
+  assert.equal(state.stopwatchElapsed.value, fullDay + 16)
+  assert.equal(state.studyStats.totalStudyTime, fullDay + 16)
 })
 
 test('logout keeps screen data intact, switching to another account isolates and stashes previous user, and re-login restores stash', async () => {
