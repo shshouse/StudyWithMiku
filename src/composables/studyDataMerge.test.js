@@ -11,6 +11,21 @@ const stats = (totalStudyTime, totalPomodoros, extra = {}) => ({
     ...extra,
 })
 
+test('没有 Object.hasOwn 的 WebView 也能合并统计与设置', () => {
+    const original = Object.hasOwn
+    let merged
+    try {
+        Object.hasOwn = undefined
+        merged = mergeStudyData(
+            { stats: stats(100, 1), settings: { focusDuration: 25 } },
+            { stats: stats(160, 1), settings: { focusDuration: 40 } },
+            { stats: stats(130, 1), settings: { focusDuration: 25, breakDuration: 10 } },
+        )
+    } finally { Object.hasOwn = original }
+    assert.equal(merged.stats.totalStudyTime, 190)
+    assert.deepEqual(merged.settings, { focusDuration: 40, breakDuration: 10 })
+})
+
 test('只改一侧的字段直接采用改动侧', () => {
     const base = { stats: stats(100, 2), todos: [{ id: 1, text: 'a', completed: false }], settings: { theme: 'dark' } }
     const local = { ...base, settings: { theme: 'light' } }

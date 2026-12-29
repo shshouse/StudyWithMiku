@@ -2,6 +2,8 @@ import { normalizeStudyDate } from '../utils/date.js'
 import { isRecord as isObject } from '../utils/storage.js'
 import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
 
+const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key)
+
 const clone = (value) => {
     if (value === undefined) return undefined
     return JSON.parse(JSON.stringify(value))
@@ -16,7 +18,7 @@ export function deepEqual(left, right) {
         const leftKeys = Object.keys(left)
         const rightKeys = Object.keys(right)
         return leftKeys.length === rightKeys.length &&
-            leftKeys.every(key => Object.hasOwn(right, key) && deepEqual(left[key], right[key]))
+            leftKeys.every(key => hasOwn(right, key) && deepEqual(left[key], right[key]))
     }
     return false
 }
@@ -36,21 +38,21 @@ const mergeObject = (base, local, remote, preferRemote = false) => {
     const result = {}
 
     for (const key of keys) {
-        const inLocal = Object.hasOwn(localObject, key)
-        const inRemote = Object.hasOwn(remoteObject, key)
+        const inLocal = hasOwn(localObject, key)
+        const inRemote = hasOwn(remoteObject, key)
         const baseValue = baseObject[key]
         const localValue = localObject[key]
         const remoteValue = remoteObject[key]
 
         if (!inLocal) {
-            if (inRemote && !(Object.hasOwn(baseObject, key) && deepEqual(remoteValue, baseValue))) {
+            if (inRemote && !(hasOwn(baseObject, key) && deepEqual(remoteValue, baseValue))) {
                 result[key] = clone(remoteValue)
             }
             continue
         }
 
         if (!inRemote) {
-            if (!(Object.hasOwn(baseObject, key) && deepEqual(localValue, baseValue))) {
+            if (!(hasOwn(baseObject, key) && deepEqual(localValue, baseValue))) {
                 result[key] = clone(localValue)
             }
             continue
