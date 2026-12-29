@@ -122,13 +122,17 @@ export const useMusic = () => {
       if (requestId !== loadRequestId) return null
 
       if (playlist.length > 0) {
-        songs.value = playlist
+        // 在解除 loading 前一并提交选择，避免切音质时读到上一个歌单。
         saveConfig(targetPlatform, id)
+        setPlaylistId(id)
+        platform.value = targetPlatform
         metingConfig.value = { platform: targetPlatform, id }
+        songs.value = playlist
         return true
       }
     } catch (error) {
-      if (requestId === loadRequestId && error?.name !== 'AbortError') {
+      if (requestId !== loadRequestId) return null
+      if (error?.name !== 'AbortError') {
         console.error('Load meting songs error:', error)
       }
     } finally {
@@ -167,34 +171,17 @@ export const useMusic = () => {
   }
 
   const setBitrate = (br) => {
+    if (loading.value) return Promise.resolve(null)
     bitrate.value = br
     localStorage.setItem('music_bitrate', br)
     return loadMetingSongs(platform.value, playlistId.value)
   }
 
-  const applyCustomPlaylist = async (p, id, { syncTracks = false } = {}) => {
-    const ok = await loadMetingSongs(p, id, { syncTracks })
-    if (ok === null) return null
-    if (!ok) return false
-    setPlatform(p)
-    setPlaylistId(id)
-    return true
-  }
+  const applyCustomPlaylist = (p, id, { syncTracks = false } = {}) => loadMetingSongs(p, id, { syncTracks })
 
-  const refreshImportedPlaylist = async (p, id) => {
-    const ok = await loadMetingSongs(p, id, { refresh: true })
-    if (ok === null) return null
-    if (!ok) return false
-    setPlatform(p)
-    setPlaylistId(id)
-    return true
-  }
+  const refreshImportedPlaylist = (p, id) => loadMetingSongs(p, id, { refresh: true })
 
-  const resetToLocal = async () => {
-    setPlatform('netease')
-    resetPlaylistId()
-    return loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
-  }
+  const resetToLocal = () => loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
 
   return {
     songs,

@@ -218,7 +218,7 @@
                     <option v-for="p in PLATFORMS" :key="p.value" :value="p.value">{{ p.label }}</option>
                   </select>
                   <label>音质</label>
-                  <select v-model="selectedBitrate" class="platform-select">
+                  <select :value="bitrate" :disabled="musicLoading" @change="changeBitrate" class="platform-select">
                     <option v-for="b in BITRATE_OPTIONS" :key="b.value" :value="b.value">{{ b.label }}</option>
                   </select>
                 </div>
@@ -734,10 +734,13 @@ const resetPomodoroSettings = ({ persist = true } = {}) => {
 
 const inputPlaylistId = ref('')
 const selectedPlatform = ref(platform.value)
-const selectedBitrate = ref(bitrate.value)
 
-watch(selectedBitrate, async (newVal) => {
-  const ok = await setBitrate(newVal)
+const changeBitrate = async (event) => {
+  if (musicLoading.value) {
+    event.target.value = bitrate.value
+    return
+  }
+  const ok = await setBitrate(event.target.value)
   if (ok !== true) return
   const ap = getAPlayerInstance()
   if (!ap || songs.value.length === 0) return
@@ -747,7 +750,7 @@ watch(selectedBitrate, async (newVal) => {
     switchIndex: currentIndex >= 0 && currentIndex < songs.value.length ? currentIndex : 0,
     autoPlay: wasPlaying,
   })
-})
+}
 const currentTab = ref('pomodoro')
 const currentHitokoto = ref({ text: '', source: '' })
 const showHitokotoAnimation = ref(false)
@@ -944,7 +947,21 @@ const applyPlaylist = async () => {
     addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
   }
 }
-const resetPlaylist = async () => { inputPlaylistId.value = ''; if (await resetToLocal()) refreshPlayerList() }
+const resetPlaylist = async () => {
+  const input = inputPlaylistId.value
+  const selected = selectedPlatform.value
+  const ok = await resetToLocal()
+  if (ok === null) return
+  if (!ok) {
+    triggerSyncToastText('默认歌单加载失败', '请稍后重试')
+    return
+  }
+  if (inputPlaylistId.value === input && selectedPlatform.value === selected) {
+    inputPlaylistId.value = ''
+    selectedPlatform.value = platform.value
+  }
+  refreshPlayerList()
+}
 const applyRecommendPlaylist = async (item) => {
   const ok = await applyCustomPlaylist(item.platform, item.playlistId)
   if (ok === null) return

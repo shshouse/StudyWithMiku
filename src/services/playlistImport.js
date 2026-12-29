@@ -244,11 +244,10 @@ export const readTracks = async (
         if (!name && data?.name) name = String(data.name)
         if (Number(data?.total) > 0) rawTotal = Number(data.total)
         const pageTracks = Array.isArray(data?.tracks) ? data.tracks : []
-        for (const t of pageTracks) {
-          if (tracks.length >= MAX_BILI_TRACKS) break
-          tracks.push(t)
-        }
-        hasMore = Boolean(data?.hasMore) && pageTracks.length > 0
+        const available = MAX_BILI_TRACKS - tracks.length
+        tracks.push(...pageTracks.slice(0, available))
+        // Worker 会过滤失效视频；整页被过滤不代表已到末页。
+        hasMore = Boolean(data?.hasMore) || pageTracks.length > available
         pn++
         onProgress?.(0, Math.min(rawTotal || tracks.length, MAX_BILI_TRACKS))
       }
@@ -258,7 +257,7 @@ export const readTracks = async (
         name,
         tracks,
         rawTotal: finalRawTotal,
-        truncated: !partial && finalRawTotal > tracks.length,
+        truncated: !partial && hasMore,
         partial,
         error: '',
       }
@@ -424,23 +423,23 @@ export const replaceIdParam = (url, _sampleId, targetId) => {
   return String(url || '').replace(/([?&])id=[^&]+/, `$1id=${encodeURIComponent(targetId)}`)
 }
 
-export const buildSongs = async (
+const prepareSongs = async (
   platform,
   id,
   items,
   { bitrate = DEFAULT_BITRATE, refresh = false, signal, fetchSongByIdImpl = fetchSongById, now = Date.now() } = {}
 ) => {
   const cachedSongs = refresh ? null : getSessionSongs(platform, id, bitrate, now)
-  if (cachedSongs) return cachedSongs
+  if (cachedSongs) return { songs: cachedSongs }
 
   const matchedItems = items.filter(item => item && item.neteaseId)
-  if (matchedItems.length === 0) return []
+  if (matchedItems.length === 0) return { songs: [] }
 
   let sample = null
   let sampleIndex = -1
   const probeLimit = Math.min(matchedItems.length, MAX_SAMPLE_PROBES)
   for (let i = 0; i < probeLimit; i++) {
-    if (signal?.aborted) return []
+    if (signal?.aborted) return { songs: [] }
     const fetched = await fetchSongByIdImpl('netease', matchedItems[i].neteaseId, bitrate, { signal })
     if (fetched && fetched.url) {
       sample = fetched
@@ -448,7 +447,7 @@ export const buildSongs = async (
       break
     }
   }
-  if (!sample || signal?.aborted) return []
+  if (!sample || signal?.aborted) return { songs: [] }
 
   const sampleId = matchedItems[sampleIndex].neteaseId
   const templated = canTemplateUrl(sample.url, sampleId)
@@ -477,13 +476,17 @@ export const buildSongs = async (
       if (idx === sampleIndex) return sample
       return fetchSongByIdImpl('netease', item.neteaseId, bitrate, { signal })
     })
-    if (signal?.aborted) return []
+    if (signal?.aborted) return { songs: [] }
     songs = resolved.filter(Boolean)
   }
 
-  if (songs.length > 0 && !signal?.aborted) {
-    saveSessionSongs(platform, id, songs, bitrate, { templated, now })
-  }
+  return { songs, save: () => saveSessionSongs(platform, id, songs, bitrate, { templated, now }) }
+}
+
+export const buildSongs = async (platform, id, items, options = {}) => {
+  const { songs, save } = await prepareSongs(platform, id, items, options)
+  if (options.signal?.aborted) return []
+  save?.()
   return songs
 }
 
@@ -562,23 +565,17 @@ export const loadImportedPlaylist = async (
       truncated: Boolean(truncated),
       partial: Boolean(partial || failedCount > 0),
     }
-    if (refresh || !prevCached || hasMatchedSequenceChanged(prevCached.items, items)) {
-      bypassSessionSongs = true
-      clearSessionSongs(platform, id)
-    }
-    saveCachedImport(platform, id, cached, { now: nowFn() })
+    bypassSessionSongs = refresh || !prevCached || hasMatchedSequenceChanged(prevCached.items, items)
   }
 
   const matchedCount = cached.items.filter(item => item && item.neteaseId).length
-  const songs = matchedCount > 0
-    ? await buildSongs(platform, id, cached.items, {
-      bitrate,
-      refresh: bypassSessionSongs,
-      signal,
-      fetchSongByIdImpl,
-      now: nowFn(),
-    })
-    : []
+  const { songs, save } = await prepareSongs(platform, id, cached.items, {
+    bitrate,
+    refresh: bypassSessionSongs,
+    signal,
+    fetchSongByIdImpl,
+    now: nowFn(),
+  })
 
   if (signal?.aborted) {
     return {
@@ -592,6 +589,12 @@ export const loadImportedPlaylist = async (
     }
   }
 
+  // 曲目就绪且请求未取消后，再一起替换匹配结果和各音质的会话缓存。
+  if (songs.length > 0) {
+    if (cached !== prevCached) saveCachedImport(platform, id, cached, { now: nowFn() })
+    if (bypassSessionSongs) clearSessionSongs(platform, id)
+    save?.()
+  }
   const error = matchedCount > 0 && songs.length === 0 ? 'meting_unavailable' : ''
 
   return {

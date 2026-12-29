@@ -4,6 +4,7 @@ import {
   getCachedImport,
   saveCachedImport,
   clearSessionSongs,
+  readTracks,
   replaceIdParam,
   loadImportedPlaylist,
 } from './playlistImport.js'
@@ -198,6 +199,34 @@ test('readTracks classifies network failures and replaceIdParam respects query p
   )
 })
 
+test('Bilibili pagination follows hasMore past a filtered empty page', async () => {
+  const pages = []
+  const result = await readTracks('bilibili', '100000', null, {
+    apiBase: 'https://worker.invalid',
+    fetchImpl: async url => {
+      const page = Number(new URL(url).searchParams.get('pn'))
+      pages.push(page)
+      return Response.json({ total: 21, hasMore: page === 1, tracks: page === 1 ? [] : [{ title: 'Valid' }] })
+    },
+  })
+  assert.deepEqual(pages, [1, 2])
+  assert.deepEqual(result.tracks, [{ title: 'Valid' }])
+  assert.equal(result.truncated, false)
+})
+
+test('empty Bilibili pages still respect the page limit', async () => {
+  let calls = 0
+  const result = await readTracks('bilibili', '100000', null, {
+    apiBase: 'https://worker.invalid',
+    fetchImpl: async () => {
+      calls++
+      return Response.json({ total: 320, hasMore: true, tracks: [] })
+    },
+  })
+  assert.equal(calls, 15)
+  assert.equal(result.truncated, true)
+})
+
 test('clearSessionSongs does not delete sibling playlists sharing numeric ID prefix', (t) => {
   const { session } = installStorages(t)
   session.setItem('import_songs_bilibili_1234_2000', '{"songs":[1]}')
@@ -259,6 +288,41 @@ test('failed refresh preserves existing working localStorage cache and Bilibili 
   assert.equal(partialBili.matched, 1)
   assert.equal(getCachedImport('bilibili', '1052622027')?.partial, true)
 })
+
+for (const failure of ['meting_unavailable', 'aborted']) {
+  test(`refresh preserves matches and all cached bitrates when building songs ends with ${failure}`, async t => {
+    const { session } = installStorages(t)
+    const controller = new AbortController()
+    let version = '101'
+    const deps = {
+      apiBase: 'https://worker.invalid',
+      fetchImpl: async url => url.includes('/import/')
+        ? Response.json({ name: version, tracks: [{ title: version }] })
+        : Response.json({ match: { id: version } }),
+      fetchSongByIdImpl: async (_, id) => {
+        if (version === '202') {
+          if (failure === 'meting_unavailable') return null
+          controller.abort()
+        }
+        return { name: id, url: `https://mock.invalid/?type=url&id=${id}` }
+      },
+    }
+    const load = options => loadImportedPlaylist('spotify', 'test', { deps, ...options })
+    const original = await load()
+    await load({ bitrate: '320' })
+    assert.equal(session.length, 2)
+    version = '202'
+    const result = await load({ refresh: true, signal: controller.signal })
+    assert.equal(result.error, failure)
+    assert.equal(getCachedImport('spotify', 'test').items[0].neteaseId, '101')
+    assert.equal(session.length, 2)
+    assert.deepEqual(await load(), original)
+    version = '303'
+    assert.equal((await load({ refresh: true })).songs[0].name, '303')
+    assert.equal(session.length, 1)
+    assert.equal((await load({ bitrate: '320' })).songs[0].name, '303')
+  })
+}
 
 test('syncTracks fetches fresh track list with refresh=1 & no-store, reuses matched tracks, and rebuilds session songs when playlist grows', async (t) => {
   installStorages(t)
