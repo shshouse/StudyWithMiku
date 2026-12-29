@@ -499,6 +499,7 @@
   import { getPomodoroSettings, getDefaultPomodoroSettings, savePomodoroSettings, saveMusicPauseSettings, saveTimerSettings, saveNotificationVolume } from '../utils/userSettings.js'
   import { recommendPlaylists, LATEST_PLAYLIST_VERSION } from '../data/playlists.js'
   import { buildMusicShareMessage, buildCountdownShareMessage } from '../data/musicShare.js'
+  import { buildReplyPayload, clearChatReplyTarget } from '../composables/useChatReply.js'
   import { LATEST_UPDATE_VERSION } from '../data/updates.js'
   import { getRandomQuote, getRandomHitokotoFromApi } from '../data/quotes.js'
   import Updates from './Updates.vue'
@@ -1003,23 +1004,25 @@ const shareCurrentSong = () => {
   const pn = playlistId.value === DEFAULT_PLAYLIST_ID
     ? '默认歌单'
     : (recommendPlaylists.find(r => r.platform === platform.value && r.playlistId === playlistId.value)?.name || '自定义歌单')
-  const payload = buildMusicShareMessage({
+  const payload = buildReplyPayload(buildMusicShareMessage({
     platform: platform.value,
     playlistId: playlistId.value,
     songIndex: index,
     name: song.name || '',
     cover: song.cover || '',
     playlistName: pn,
-  })
+  }))
   if (sendChatMessage(payload, geoLocation.value)) {
+    clearChatReplyTarget()
     triggerSyncToastText('已分享到聊天室', '')
   }
 }
 
 const shareCountdownToChat = (c) => {
   if (!c || !c.title || !c.date) return
-  const payload = buildCountdownShareMessage({ title: c.title, date: c.date })
+  const payload = buildReplyPayload(buildCountdownShareMessage({ title: c.title, date: c.date }))
   if (payload && sendChatMessage(payload, geoLocation.value)) {
+    clearChatReplyTarget()
     triggerSyncToastText('已分享到聊天室', '')
   }
 }
