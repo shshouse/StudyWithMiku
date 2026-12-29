@@ -71,7 +71,10 @@
               :key="message.id"
               :data-mid="message.id"
               class="chat-message-item"
-              :class="{ 'chat-pending': message.pending }"
+              :class="{
+                'chat-pending': message.pending,
+                'chat-message-highlight': highlightedMessageId === message.id,
+              }"
             >
               <div class="chat-message-actions">
                 <button
@@ -88,9 +91,67 @@
                   </svg>
                 </button>
               </div>
-              <div v-if="message.replyToId && findMessageById(message.replyToId)" class="chat-reply-quote">
-                <span class="chat-reply-quote-name">{{ resolveUsername(findMessageById(message.replyToId)) || '游客' }}</span>
-                <span class="chat-reply-quote-text">{{ getReplySummary(findMessageById(message.replyToId).content) }}</span>
+              <div
+                v-if="message.replyToId"
+                class="chat-reply-quote"
+                :class="getQuoteTypeClass(message.replyTarget)"
+                role="button"
+                tabindex="0"
+                :aria-label="getQuoteAriaLabel(message.replyToId)"
+                @click.stop="jumpToQuotedMessage(message.replyToId)"
+                @keydown.enter.stop="jumpToQuotedMessage(message.replyToId)"
+              >
+                <template v-if="message.replyTarget">
+                  <span class="chat-reply-quote-name">{{ resolveUsername(message.replyTarget) || '游客' }}</span>
+                  <span v-if="getMessageStickerId(message.replyTarget) !== null" class="chat-quote-sticker">
+                    <img
+                      :src="getStickerUrl(getMessageStickerId(message.replyTarget))"
+                      :alt="`引用表情包 ${getMessageStickerId(message.replyTarget)}`"
+                      loading="lazy"
+                      decoding="async"
+                    />
+                  </span>
+                  <span v-else-if="getMessageMusicShare(message.replyTarget)" class="chat-quote-music">
+                    <img
+                      v-if="getMessageMusicShare(message.replyTarget).cover"
+                      :src="getMusicCover(getMessageMusicShare(message.replyTarget))"
+                      :alt="getMessageMusicShare(message.replyTarget).name"
+                      class="chat-quote-music-cover"
+                      loading="lazy"
+                      decoding="async"
+                      referrerpolicy="no-referrer"
+                      @error="onMusicCoverError($event)"
+                    />
+                    <span v-else class="chat-quote-music-cover chat-quote-music-cover-fallback" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M9 18V5l12-2v13"></path>
+                        <circle cx="6" cy="18" r="3"></circle>
+                        <circle cx="18" cy="16" r="3"></circle>
+                      </svg>
+                    </span>
+                    <span class="chat-quote-music-info">
+                      <span class="chat-quote-music-name">{{ getMessageMusicShare(message.replyTarget).name || '未知歌曲' }}</span>
+                      <span class="chat-quote-music-playlist">{{ getMessageMusicShare(message.replyTarget).playlistName || '' }}</span>
+                    </span>
+                  </span>
+                  <span v-else-if="getMessageCountdownShare(message.replyTarget)" class="chat-quote-countdown">
+                    <svg class="chat-quote-countdown-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="12" cy="13" r="8"></circle>
+                      <path d="M12 9v4l2.5 2.5"></path>
+                      <path d="M9 2h6"></path>
+                    </svg>
+                    <span class="chat-quote-countdown-info">
+                      <span class="chat-quote-countdown-title">{{ getMessageCountdownShare(message.replyTarget).title }}</span>
+                      <span class="chat-quote-countdown-meta">{{ getCountdownText(getMessageContent(message.replyTarget)) }}</span>
+                    </span>
+                  </span>
+                  <span v-else class="chat-reply-quote-text">{{ getReplySummary(message.replyTarget.content) }}</span>
+                </template>
+                <template v-else>
+                  <span class="chat-reply-quote-name">引用</span>
+                  <span class="chat-reply-quote-text chat-reply-quote-missing-text">原消息未加载</span>
+                  <span class="chat-reply-quote-missing-hint">点击查找</span>
+                </template>
               </div>
               <img
                 v-if="renderStickerId(message.content) !== null"
@@ -164,6 +225,7 @@
       </transition>
     </div>
     <div v-if="chatError || localFailedError" class="chat-error">{{ chatError || localFailedError }}</div>
+    <div v-if="quoteLookupNotice" class="chat-quote-notice" role="status">{{ quoteLookupNotice }}</div>
     <div v-if="replyingTo" class="chat-replying-bar">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
         <polyline points="9 14 4 9 9 4"></polyline>
@@ -245,7 +307,13 @@ import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from
 import { STICKER_IDS, getStickerId, getStickerUrl, buildStickerMessage } from '../data/stickers.js'
 import { parseMusicShareMessage, parseCountdownShareMessage, buildPicUrl } from '../data/musicShare.js'
 import { getActiveMetingApi } from '../services/meting.js'
-import { buildReplyMessage, parseReplyMessage } from '../data/replyMessage.js'
+import { parseReplyMessage } from '../data/replyMessage.js'
+import {
+  chatReplyingTo,
+  setChatReplyTarget,
+  clearChatReplyTarget,
+  buildReplyPayload,
+} from '../composables/useChatReply.js'
 import { getCountdownDays } from '../composables/useCountdown.js'
 import { useGeoLocation } from '../composables/useGeoLocation.js'
 
@@ -282,6 +350,8 @@ const SEEN_MESSAGE_KEY = 'study_chat_last_seen_id'
 const SCROLL_BOTTOM_THRESHOLD = 4
 const SCROLL_SAVE_DEBOUNCE = 300
 const CATCHUP_HISTORY_LIMIT = 100
+const QUOTE_HIGHLIGHT_DURATION = 1500
+const QUOTE_NOTICE_DURATION = 4000
 
 const AVATAR_COLORS = [
   '#f94144', '#f3722c', '#f8961e', '#f9c74f',
@@ -300,8 +370,15 @@ const lastSeenTimestamp = ref(0)
 const localFailedError = ref('')
 const avatarLoadFailures = reactive(new Set())
 const showStickerPanel = ref(false)
-const replyingTo = ref(null)
+// 引用状态放在共享模块里，PomodoroTimer 分享音乐/倒数日时也能带上引用
+const replyingTo = chatReplyingTo
 const chatInputRef = ref(null)
+const highlightedMessageId = ref('')
+const quoteLookupNotice = ref('')
+let highlightTimer = null
+let highlightToken = 0
+let quoteNoticeTimer = null
+let quoteLookupTargetId = ''
 
 // 回复文本协议：[reply:消息id]正文，类似 [sticker:N]
 const getReplySummary = (content) => {
@@ -318,18 +395,44 @@ const getReplySummary = (content) => {
 
 const findMessageById = (id) => props.messages.find(m => m.id === id) || null
 
+const getMessageContent = (message) => {
+  if (!message) return ''
+  const parsed = parseReplyMessage(message.content)
+  return parsed ? parsed.text : String(message.content || '')
+}
+
+const getMessageStickerId = (message) => renderStickerId(getMessageContent(message))
+
+const getMessageMusicShare = (message) => renderMusicShare(getMessageContent(message))
+
+const getMessageCountdownShare = (message) => renderCountdownShare(getMessageContent(message))
+
+const getQuoteTypeClass = (target) => {
+  if (!target) return 'chat-reply-quote-missing'
+  if (getMessageStickerId(target) !== null) return 'chat-reply-quote-sticker'
+  if (getMessageMusicShare(target)) return 'chat-reply-quote-music'
+  if (getMessageCountdownShare(target)) return 'chat-reply-quote-countdown'
+  return 'chat-reply-quote-text'
+}
+
+const getQuoteAriaLabel = (replyToId) => {
+  const target = findMessageById(replyToId)
+  if (!target) return '原消息未加载，点击查找原消息'
+  return `查看 ${resolveUsername(target) || '游客'} 的原消息`
+}
+
 const startReply = (message) => {
   if (!props.isLoggedIn) {
     emit('login')
     return
   }
-  replyingTo.value = message
+  setChatReplyTarget(message)
   closeStickerPanel()
   nextTick(() => chatInputRef.value?.focus())
 }
 
 const cancelReply = () => {
-  replyingTo.value = null
+  clearChatReplyTarget()
 }
 
 const renderStickerId = (content) => getStickerId(content)
@@ -380,15 +483,21 @@ const groupedMessages = computed(() => {
       groups.push(current)
     }
   }
+  const withReplyTarget = (enriched) => {
+    if (!enriched?.replyToId) return enriched
+    const target = findMessageById(enriched.replyToId)
+    return target ? { ...enriched, replyTarget: target } : enriched
+  }
   for (const message of list) {
     const parsed = parseReplyMessage(message.content)
-    append(parsed
+    const enriched = parsed
       ? { ...message, content: parsed.text, replyToId: parsed.replyToId }
-      : message)
+      : message
+    append(withReplyTarget(enriched))
   }
   for (const item of props.pendingMessages) {
     const parsed = parseReplyMessage(item.content)
-    append({
+    append(withReplyTarget({
       id: item.clientId,
       clientId: item.clientId,
       userId: props.currentUserId,
@@ -398,7 +507,7 @@ const groupedMessages = computed(() => {
       createdAt: new Date(item.createdAt).toISOString(),
       location: item.location,
       pending: true,
-    })
+    }))
   }
   return groups
 })
@@ -563,6 +672,98 @@ const getItemTop = (container, item) => {
     cur = cur.offsetParent
   }
   return top
+}
+
+const clearQuoteNotice = () => {
+  if (quoteNoticeTimer) {
+    clearTimeout(quoteNoticeTimer)
+    quoteNoticeTimer = null
+  }
+  quoteLookupNotice.value = ''
+}
+
+const showQuoteNotice = (text) => {
+  quoteLookupNotice.value = text
+  if (quoteNoticeTimer) clearTimeout(quoteNoticeTimer)
+  quoteNoticeTimer = setTimeout(() => {
+    quoteNoticeTimer = null
+    quoteLookupNotice.value = ''
+  }, QUOTE_NOTICE_DURATION)
+}
+
+const highlightMessage = (id) => {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+  const token = ++highlightToken
+  highlightedMessageId.value = ''
+  nextTick(() => {
+    if (token !== highlightToken) return
+    highlightedMessageId.value = id
+    highlightTimer = setTimeout(() => {
+      highlightTimer = null
+      if (highlightedMessageId.value === id) highlightedMessageId.value = ''
+    }, QUOTE_HIGHLIGHT_DURATION)
+  })
+}
+
+const scrollToMessageAndHighlight = async (id) => {
+  await nextTick()
+  const el = chatMessagesRef.value
+  if (!el) return false
+  const target = el.querySelector(`[data-mid="${CSS.escape(id)}"]`)
+  if (!target) return false
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  } else if (typeof target.offsetTop === 'number') {
+    const targetTop = getItemTop(el, target)
+    const targetHeight = typeof target.offsetHeight === 'number' ? target.offsetHeight : 0
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    el.scrollTop = Math.max(0, Math.min(targetTop - (el.clientHeight - targetHeight) / 2, maxScroll))
+  }
+  isNearBottom.value = isAtBottom()
+  highlightMessage(id)
+  return true
+}
+
+/**
+ * 引用条点击后的定位：已加载就直接滚过去；未加载就一页页补历史找。
+ * 加载中不重复 loadMore，等 isLoadingMore 或 messages 变化后继续。
+ */
+const resolveQuoteLookup = async () => {
+  const targetId = quoteLookupTargetId
+  if (!targetId) return
+  if (findMessageById(targetId)) {
+    quoteLookupTargetId = ''
+    clearQuoteNotice()
+    const located = await scrollToMessageAndHighlight(targetId)
+    if (!located) showQuoteNotice('原消息已加载，但暂时无法定位，请稍后再试')
+    return
+  }
+  if (props.isLoadingMore) return
+  if (!props.hasMore) {
+    quoteLookupTargetId = ''
+    showQuoteNotice('未找到原消息：可能已撤回、被删除或超出可加载范围')
+    return
+  }
+  if (typeof props.loadMore !== 'function') {
+    quoteLookupTargetId = ''
+    showQuoteNotice('无法加载更早的消息，原消息未加载')
+    return
+  }
+  const requested = props.loadMore()
+  if (!requested) {
+    quoteLookupTargetId = ''
+    showQuoteNotice('加载更早的消息失败，原消息未加载')
+  }
+}
+
+const jumpToQuotedMessage = (id) => {
+  if (!id) return
+  clearQuoteNotice()
+  quoteLookupTargetId = id
+  resolveQuoteLookup()
 }
 
 const scrollChatToBottom = async () => {
@@ -811,10 +1012,10 @@ const submit = () => {
   }
   const content = chatInput.value.trim()
   if (!content) return
-  const payload = replyingTo.value ? buildReplyMessage(replyingTo.value.id, content) : content
+  const payload = buildReplyPayload(content)
   if (props.sendMessage(payload, geoLocation.value)) {
     localFailedError.value = ''
-    replyingTo.value = null
+    clearChatReplyTarget()
     chatInput.value = ''
     pendingOwnScroll = true
     const msgs = props.messages
@@ -838,7 +1039,7 @@ watch(
       chatInput.value = text
       if (parsed?.replyToId) {
         const target = findMessageById(parsed.replyToId)
-        if (target) replyingTo.value = target
+        if (target) setChatReplyTarget(target)
       }
     }
     nextTick(() => chatInputRef.value?.focus())
@@ -868,8 +1069,9 @@ const sendSticker = (id) => {
   }
   const payload = buildStickerMessage(id)
   if (!payload) return
-  if (props.sendMessage(payload, geoLocation.value)) {
+  if (props.sendMessage(buildReplyPayload(payload), geoLocation.value)) {
     localFailedError.value = ''
+    clearChatReplyTarget()
     pendingOwnScroll = true
     const msgs = props.messages
     if (msgs.length) markMessageSeen(msgs[msgs.length - 1])
@@ -956,6 +1158,16 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  highlightToken += 1
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+  if (quoteNoticeTimer) {
+    clearTimeout(quoteNoticeTimer)
+    quoteNoticeTimer = null
+  }
+  quoteLookupTargetId = ''
   if (scrollFrameId !== null && typeof cancelAnimationFrame === 'function') {
     cancelAnimationFrame(scrollFrameId)
     scrollFrameId = null
@@ -984,10 +1196,12 @@ let scrollAnchor = null
 watch(
   () => props.isLoadingMore,
   (loading) => {
-    if (!loading && awaitingCatchup) {
+    if (loading) return
+    if (awaitingCatchup) {
       awaitingCatchup = false
       nextTick(() => applyInitialScrollPosition())
     }
+    if (quoteLookupTargetId) nextTick(() => resolveQuoteLookup())
   }
 )
 
@@ -1009,6 +1223,7 @@ watch(
           if (awaitingCatchup) awaitingCatchup = false
           applyInitialScrollPosition()
           adjustMetaOverflow()
+          if (quoteLookupTargetId) nextTick(() => resolveQuoteLookup())
         })
       }
       return
@@ -1061,6 +1276,7 @@ watch(
       }
       lastOldestId = newOldestId
       adjustMetaOverflow()
+      if (quoteLookupTargetId) nextTick(() => resolveQuoteLookup())
     })
   },
   { deep: false }
@@ -1342,6 +1558,20 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
 }
 .chat-message-item:hover .chat-message-actions { opacity: 1; }
 .chat-message-item.chat-pending { opacity: 0.75; }
+.chat-message-item.chat-message-highlight {
+  border-radius: 6px;
+  animation: chat-quote-highlight 1.5s ease-out;
+}
+@keyframes chat-quote-highlight {
+  0% {
+    background: rgba(57, 197, 187, 0.38);
+    box-shadow: 0 0 0 1px rgba(57, 197, 187, 0.65);
+  }
+  100% {
+    background: transparent;
+    box-shadow: 0 0 0 1px rgba(57, 197, 187, 0);
+  }
+}
 .chat-pending-status {
   flex-shrink: 0;
   color: rgba(255, 255, 255, 0.45);
@@ -1369,20 +1599,32 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
 }
 .chat-reply-quote {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 0.35rem;
   max-width: 240px;
   margin: 0 0 0.2rem;
   padding: 0.22rem 0.5rem;
   border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
   border-left: 2px solid rgba(57, 197, 187, 0.55);
-  background: rgba(0, 0, 0, 0.22);
+  background: rgba(0, 0, 0, 0.34);
   font-size: 0.74rem;
   line-height: 1.4;
   color: rgba(255, 255, 255, 0.55);
   overflow: hidden;
+  cursor: pointer;
+  transition: background 0.2s ease, border-color 0.2s ease;
 }
-.chat-message-group.own .chat-reply-quote { background: rgba(0, 0, 0, 0.14); }
+.chat-reply-quote:hover {
+  background: rgba(0, 0, 0, 0.42);
+  border-color: rgba(57, 197, 187, 0.4);
+}
+.chat-reply-quote:focus-visible {
+  outline: 2px solid rgba(57, 197, 187, 0.6);
+  outline-offset: 1px;
+}
+.chat-message-group.own .chat-reply-quote { background: rgba(0, 0, 0, 0.28); }
+.chat-message-group.own .chat-reply-quote:hover { background: rgba(0, 0, 0, 0.36); }
 .chat-reply-quote-name {
   flex-shrink: 0;
   font-weight: 600;
@@ -1392,6 +1634,125 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-reply-quote-missing {
+  border-style: dashed;
+  border-left-style: dashed;
+  background: rgba(0, 0, 0, 0.26);
+}
+.chat-reply-quote-missing .chat-reply-quote-text { flex: 1; }
+.chat-reply-quote-missing-text { color: rgba(255, 255, 255, 0.62); }
+.chat-reply-quote-missing-hint {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  color: rgba(57, 197, 187, 0.8);
+  opacity: 0.85;
+}
+.chat-reply-quote-sticker,
+.chat-reply-quote-music,
+.chat-reply-quote-countdown {
+  align-items: center;
+  max-width: 260px;
+}
+.chat-quote-sticker {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+.chat-quote-sticker img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 88px;
+  max-height: 88px;
+  object-fit: contain;
+  border-radius: 6px;
+  opacity: 0.88;
+  filter: brightness(0.9);
+}
+.chat-quote-music {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 230px;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+}
+.chat-quote-music-cover {
+  flex-shrink: 0;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  object-fit: cover;
+  display: block;
+  opacity: 0.85;
+  filter: brightness(0.85);
+}
+.chat-quote-music-cover-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.4);
+}
+.chat-quote-music-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.chat-quote-music-name {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-quote-music-playlist {
+  font-size: 0.68rem;
+  color: rgba(255, 255, 255, 0.45);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-quote-countdown {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  max-width: 230px;
+  padding: 0.3rem 0.4rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.28);
+}
+.chat-quote-countdown-icon {
+  flex-shrink: 0;
+  color: rgba(57, 197, 187, 0.6);
+}
+.chat-quote-countdown-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.chat-quote-countdown-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.75);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-quote-countdown-meta {
+  font-size: 0.68rem;
+  color: rgba(255, 255, 255, 0.45);
   white-space: nowrap;
 }
 .chat-replying-bar {
@@ -1468,6 +1829,14 @@ defineExpose({ scrollChatToBottom, jumpToBottom })
   color: rgba(255, 210, 210, 0.95);
   background: rgba(244, 67, 54, 0.16);
   border: 1px solid rgba(244, 67, 54, 0.28);
+}
+.chat-quote-notice {
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  font-size: 0.78rem;
+  color: rgba(255, 236, 190, 0.95);
+  background: rgba(255, 193, 7, 0.12);
+  border: 1px solid rgba(255, 193, 7, 0.32);
 }
 .chat-form { display: flex; gap: 0.6rem; align-items: center; }
 .chat-input-wrapper {

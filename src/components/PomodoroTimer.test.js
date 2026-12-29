@@ -7,12 +7,15 @@ import * as settings from '../utils/userSettings.js'
 import * as storageUtils from '../utils/storage.js'
 import * as dateUtils from '../utils/date.js'
 import * as studyWorkspace from '../composables/useStudyWorkspace.js'
+import * as musicShare from '../data/musicShare.js'
+import * as chatReply from '../composables/useChatReply.js'
 
 const filename = new URL('./PomodoroTimer.vue', import.meta.url)
 const { descriptor } = parse(await readFile(filename, 'utf8'))
 const compiled = compileScript(descriptor, { id: 'timer-regression' }).content
 
 function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChanged = false, prevTokenUser = '' } = {}) {
+  chatReply.clearChatReplyTarget()
   const savedGlobals = Object.fromEntries(
     ['localStorage', 'document', 'window', 'Audio'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]),
   )
@@ -31,7 +34,7 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   const authToken = vue.ref(loggedIn ? 'token' : '')
   const authTokenChanged = vue.ref(tokenChanged)
   const authPrevUser = vue.ref(prevTokenUser)
-  const calls = { sync: 0, sound: 0, musicIn: 0, musicOut: 0, resetBaseline: 0, syncLogins: [] }
+  const calls = { sync: 0, sound: 0, musicIn: 0, musicOut: 0, resetBaseline: 0, syncLogins: [], chat: [], chatSucceeds: true }
   globalThis.Audio = class {
     play() { calls.sound++; return Promise.resolve() }
     pause() {}
@@ -46,6 +49,8 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
     '../utils/storage.js': storageUtils,
     '../utils/date.js': dateUtils,
     '../composables/useStudyWorkspace.js': studyWorkspace,
+    '../data/musicShare.js': musicShare,
+    '../composables/useChatReply.js': chatReply,
     '../composables/useStudyAuth.js': {
       useStudyAuth: () => ({
         token: authToken,
@@ -61,7 +66,7 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
       }),
       getTokenUserId: () => authUserId.value,
     },
-    '../composables/useOnlineCount.js': { useOnlineCount: () => ({ messages: vue.ref([]) }) },
+    '../composables/useOnlineCount.js': { useOnlineCount: () => ({ messages: vue.ref([]), sendChatMessage: (content, location) => { calls.chat.push({ content, location }); return calls.chatSucceeds } }) },
     '../composables/useGeoLocation.js': { useGeoLocation: () => ({ location: vue.ref(''), detect() {} }) },
     '../composables/useUserProfiles.js': { useUserProfiles: () => ({ profiles: {}, ensureProfiles() {} }) },
     '../composables/useMusic.js': { useMusic: () => ({ playlistId: vue.ref('1'), platform: vue.ref('netease'), bitrate: vue.ref('320'), customPlaylists: vue.ref([]), songs: vue.ref([]), isImportPlatform: () => false }) },
@@ -106,6 +111,7 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
   const origStop = scope.stop.bind(scope)
   scope.stop = () => {
     origStop()
+    chatReply.clearChatReplyTarget()
     for (const [name, desc] of Object.entries(savedGlobals)) {
       if (desc) Object.defineProperty(globalThis, name, desc)
       else delete globalThis[name]
@@ -434,4 +440,25 @@ test('concurrent loadAccountData for the same user deduplicates and failed offli
     assert.equal(guest.values.get('study_user_stash_v1:B') ?? null, null)
     assert.equal(guest.state.studyStats.totalStudyTime, 150)
   } finally { console.error = origError; guest.scope.stop() }
+})
+
+test('sharing a countdown while replying carries the quote and clears it only after a successful send', async t => {
+  const f = fixture()
+  try {
+    const countdown = { title: '考试', date: '2099-01-01' }
+    const payload = musicShare.buildCountdownShareMessage(countdown)
+    chatReply.setChatReplyTarget({ id: 'm-9' })
+    f.calls.chatSucceeds = false
+
+    f.state.shareCountdownToChat(countdown)
+    assert.equal(f.calls.chat.length, 1)
+    assert.equal(f.calls.chat[0].content, `[reply:m-9]${payload}`)
+    assert.equal(chatReply.chatReplyingTo.value?.id, 'm-9')
+
+    f.calls.chatSucceeds = true
+    f.state.shareCountdownToChat(countdown)
+    assert.equal(f.calls.chat.length, 2)
+    assert.equal(f.calls.chat[1].content, `[reply:m-9]${payload}`)
+    assert.equal(chatReply.chatReplyingTo.value, null)
+  } finally { f.scope.stop() }
 })

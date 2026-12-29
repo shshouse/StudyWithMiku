@@ -6,6 +6,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import * as stickers from '../data/stickers.js'
 import * as musicShare from '../data/musicShare.js'
 import * as replies from '../data/replyMessage.js'
+import * as chatReply from '../composables/useChatReply.js'
 
 const source = readFileSync(new URL('./ChatPanel.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
@@ -13,7 +14,7 @@ const script = compileScript(descriptor, { id: 'chat-panel-test', genDefaultAs: 
   .replace(/import\s*\{([^}]+)\}\s*from\s*['"]([^'"]+)['"];?/g,
     (_, names, path) => `const { ${names} } = ${path === 'vue' ? 'Vue' : 'dependencies'};`)
 const ChatPanel = new Function('Vue', 'dependencies', `${script}; return __component`)(Vue, {
-  ...stickers, ...musicShare, ...replies,
+  ...stickers, ...musicShare, ...replies, ...chatReply,
   getActiveMetingApi: () => '', getCountdownDays: () => 0,
   useGeoLocation: () => ({ location: Vue.ref(''), detect() {} }),
 })
@@ -66,7 +67,11 @@ const createScrollContainer = (props, { clientHeight = 200, rowHeight = 40 } = {
 
 const mountPanel = async (t, { storedEntries = [], containerOptions, ...values } = {}) => {
   let app
-  t.after(() => app?.unmount())
+  chatReply.clearChatReplyTarget()
+  t.after(() => {
+    app?.unmount()
+    chatReply.clearChatReplyTarget()
+  })
   const stored = new Map(storedEntries)
   replaceGlobal(t, 'localStorage', {
     getItem: key => stored.get(key) ?? null,
@@ -75,6 +80,7 @@ const mountPanel = async (t, { storedEntries = [], containerOptions, ...values }
   })
   replaceGlobal(t, 'document', { addEventListener() {}, removeEventListener() {} })
   replaceGlobal(t, 'window', { addEventListener() {}, removeEventListener() {} })
+  replaceGlobal(t, 'CSS', { escape: value => value })
   replaceGlobal(t, 'CSS', { escape: value => value })
   const props = Vue.reactive({
     messages: [message(1), message(2)],
@@ -277,4 +283,207 @@ test('failed drafts restore editable text back into empty input box without clob
   await settle()
   assert.deepEqual(dismissed, ['f-1', 'f-2'])
   assert.equal(state.chatInput, '正在写别的内容')
+})
+
+test('replying uses shared state, wraps text, and only clears the target after a successful send', async t => {
+  const sent = []
+  let succeeds = false
+  const { state, props } = await mountPanel(t, {
+    messages: [message(1), message(2)],
+    sendMessage: payload => { sent.push(payload); return succeeds },
+  })
+  state.startReply(props.messages[0])
+  assert.equal(chatReply.chatReplyingTo.value?.id, 'm-1')
+
+  state.chatInput = 'hello'
+  state.submit()
+  assert.deepEqual(sent, ['[reply:m-1]hello'])
+  assert.equal(state.chatInput, 'hello')
+  assert.equal(chatReply.chatReplyingTo.value?.id, 'm-1')
+
+  succeeds = true
+  state.submit()
+  assert.deepEqual(sent, ['[reply:m-1]hello', '[reply:m-1]hello'])
+  assert.equal(state.chatInput, '')
+  assert.equal(chatReply.chatReplyingTo.value, null)
+})
+
+test('sending a sticker while replying keeps reply and sticker content and clears the target on success', async t => {
+  const sent = []
+  let succeeds = false
+  const { state, props } = await mountPanel(t, {
+    messages: [message(1), message(2)],
+    sendMessage: payload => { sent.push(payload); return succeeds },
+  })
+  state.startReply(props.messages[0])
+  state.sendSticker(1)
+  assert.deepEqual(sent, ['[reply:m-1][sticker:1]'])
+  assert.equal(chatReply.chatReplyingTo.value?.id, 'm-1')
+
+  succeeds = true
+  state.sendSticker(2)
+  assert.deepEqual(sent, ['[reply:m-1][sticker:1]', '[reply:m-1][sticker:2]'])
+  assert.equal(chatReply.chatReplyingTo.value, null)
+
+  const parsed = replies.parseReplyMessage('[reply:m-1][sticker:1]')
+  assert.equal(parsed.replyToId, 'm-1')
+  assert.equal(stickers.getStickerId(parsed.text), 1)
+})
+
+test('a sent reply-plus-sticker message is split into a quote target and sticker content in the bubble model', async t => {
+  const { state, props } = await mountPanel(t, {
+    messages: [message(1), message(2)],
+  })
+  props.messages = [...props.messages, message(3, {
+    userId: 'me',
+    content: '[reply:m-1][sticker:1]',
+  })]
+  await settle()
+  const all = state.groupedMessages.flatMap(group => group.messages)
+  const sent = all.find(item => item.id === 'm-3')
+  assert.equal(sent.replyToId, 'm-1')
+  assert.equal(sent.content, '[sticker:1]')
+  assert.equal(sent.replyTarget?.id, 'm-1')
+  assert.equal(state.getMessageStickerId(sent), 1)
+  assert.equal(state.getQuoteTypeClass(sent.replyTarget), 'chat-reply-quote-text')
+})
+
+test('clicking a loaded quote scrolls to the original message and highlights it', async t => {
+  const list = [message(1), message(2), message(3, { content: '[reply:m-1]hello' })]
+  const { state, container } = await mountPanel(t, { messages: list })
+  assert.notEqual(container.scrollTop, 0)
+  state.jumpToQuotedMessage('m-1')
+  await settle()
+  assert.equal(container.scrollTop, 0)
+  assert.equal(state.highlightedMessageId, 'm-1')
+})
+
+test('clicking a quote whose original is not loaded loads older pages, does not duplicate while loading, then locates it', async t => {
+  const loadMoreCalls = []
+  const isLoading = Vue.ref(false)
+  const { state, props, container } = await mountPanel(t, {
+    messages: [message(5, { content: '[reply:m-1]hello' }), message(6), message(7)],
+    hasMore: true,
+    isLoadingMore: isLoading,
+    loadMore: () => {
+      loadMoreCalls.push(1)
+      isLoading.value = true
+      return true
+    },
+  })
+  assert.equal(loadMoreCalls.length, 0)
+
+  state.jumpToQuotedMessage('m-1')
+  assert.equal(loadMoreCalls.length, 1)
+  await settle()
+
+  // isLoadingMore 期间再次点击不能重复请求
+  state.jumpToQuotedMessage('m-1')
+  await settle()
+  assert.equal(loadMoreCalls.length, 1)
+
+  props.messages = [message(1), message(2), message(3), message(4), ...props.messages]
+  isLoading.value = false
+  await settle()
+  await settle()
+
+  assert.equal(loadMoreCalls.length, 1)
+  assert.equal(container.scrollTop, 0)
+  assert.equal(state.highlightedMessageId, 'm-1')
+  assert.equal(state.quoteLookupNotice, '')
+})
+
+test('a not-yet-found quote keeps loading older pages until it appears', async t => {
+  const loadMoreCalls = []
+  const isLoading = Vue.ref(false)
+  const { state, props, container } = await mountPanel(t, {
+    messages: [message(5, { content: '[reply:m-1]hello' }), message(6), message(7)],
+    hasMore: true,
+    isLoadingMore: isLoading,
+    loadMore: () => {
+      loadMoreCalls.push(1)
+      isLoading.value = true
+      return true
+    },
+  })
+  state.jumpToQuotedMessage('m-1')
+  assert.equal(loadMoreCalls.length, 1)
+  await settle()
+
+  isLoading.value = false
+  await settle()
+  await settle()
+  assert.equal(loadMoreCalls.length, 2)
+  await settle()
+
+  props.messages = [message(1), ...props.messages]
+  isLoading.value = false
+  await settle()
+  await settle()
+  assert.equal(loadMoreCalls.length, 2)
+  assert.equal(container.scrollTop, 0)
+  assert.equal(state.highlightedMessageId, 'm-1')
+})
+
+test('clicking a quote whose original can no longer be found shows a visible notice without moving', async t => {
+  const { state, container } = await mountPanel(t, {
+    messages: [message(1, { content: '[reply:m-404]hello' }), message(2)],
+    hasMore: false,
+    loadMore: () => true,
+  })
+  const before = container.scrollTop
+  state.jumpToQuotedMessage('m-404')
+  await settle()
+  assert.equal(container.scrollTop, before)
+  assert.match(state.quoteLookupNotice, /未找到原消息/)
+})
+
+test('quote previews classify sticker, music, countdown, text and missing targets', async t => {
+  const { state } = await mountPanel(t, { messages: [message(1), message(2)] })
+  const sticker = message(1, { content: '[sticker:1]' })
+  const music = message(1, {
+    content: musicShare.buildMusicShareMessage({
+      platform: 'netease',
+      playlistId: '100',
+      songIndex: 0,
+      name: 'Song',
+      cover: 'cover-id',
+      playlistName: 'Playlist',
+    }),
+  })
+  const countdown = message(1, {
+    content: musicShare.buildCountdownShareMessage({ title: '考试', date: '2099-01-01' }),
+  })
+  assert.equal(state.getQuoteTypeClass(sticker), 'chat-reply-quote-sticker')
+  assert.equal(state.getQuoteTypeClass(music), 'chat-reply-quote-music')
+  assert.equal(state.getQuoteTypeClass(countdown), 'chat-reply-quote-countdown')
+  assert.equal(state.getQuoteTypeClass(message(1)), 'chat-reply-quote-text')
+  assert.equal(state.getQuoteTypeClass(undefined), 'chat-reply-quote-missing')
+  assert.equal(state.getMessageMusicShare(music)?.name, 'Song')
+  assert.equal(state.getMessageCountdownShare(countdown)?.title, '考试')
+})
+
+test('any message type can be used as a reply target', async t => {
+  const sent = []
+  const stickerMessage = message(1, { content: '[sticker:1]' })
+  const { state } = await mountPanel(t, {
+    messages: [stickerMessage, message(2)],
+    sendMessage: payload => { sent.push(payload); return true },
+  })
+  state.startReply(stickerMessage)
+  assert.equal(chatReply.chatReplyingTo.value?.id, 'm-1')
+  state.chatInput = '收到'
+  state.submit()
+  assert.deepEqual(sent, ['[reply:m-1]收到'])
+  assert.equal(chatReply.chatReplyingTo.value, null)
+})
+
+test('a quote bar still has its reply target id when the original message has not loaded', async t => {
+  const { state } = await mountPanel(t, {
+    messages: [message(1, { content: '[reply:m-404]hello' }), message(2)],
+  })
+  const all = state.groupedMessages.flatMap(group => group.messages)
+  const quoted = all.find(item => item.id === 'm-1')
+  assert.equal(quoted.replyToId, 'm-404')
+  assert.equal(quoted.replyTarget, undefined)
 })
