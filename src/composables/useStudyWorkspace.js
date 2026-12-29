@@ -4,6 +4,7 @@ import { getDefaultPomodoroSettings } from '../utils/userSettings.js'
 import { mergeStudyData, mergeCalendarData } from './studyDataMerge.js'
 
 const OWNER_KEY = 'study_data_owner_id'
+const MAX_SYNC_WAIT_MS = 30_000
 const UNOWNED_BACKUP_KEY = 'study_unowned_mismatch_backup_v1'
 const stashKey = uid => `study_user_stash_v1:${encodeURIComponent(uid)}`
 const clone = value => JSON.parse(JSON.stringify(value))
@@ -31,6 +32,7 @@ export function createStudyWorkspace({
   let unownedInMemory = false
   let pendingSync = false
   let pushTimeout = null
+  let pushDeadline = null
   let accountLoad = 0
   let inFlightOwner = ''
   let inFlightPromise = null
@@ -100,15 +102,24 @@ export function createStudyWorkspace({
     }
   }
 
+  const cancelScheduledPush = () => {
+    clearTimeout(pushTimeout)
+    pushTimeout = null
+    pushDeadline = null
+  }
+
   const cancelPending = () => {
     accountLoad++
     inFlightPromise = null
     inFlightOwner = ''
     pendingSync = false
-    if (pushTimeout) {
-      clearTimeout(pushTimeout)
-      pushTimeout = null
-    }
+    cancelScheduledPush()
+  }
+
+  const pushSnapshot = (forcePull = false) => {
+    cancelScheduledPush()
+    const snap = getSnapshot()
+    return sync.pushAll(snap.stats, snap.todos, snap.settings, snap.calendar, { getSnapshot, forcePull })
   }
 
   const triggerSync = () => {
@@ -119,13 +130,15 @@ export function createStudyWorkspace({
     }
     if (isMismatch()) return
     pendingSync = false
-    if (pushTimeout) clearTimeout(pushTimeout)
+    // 秒表每秒更新一次，不能让两秒防抖无限推迟所有设置和统计的上传。
+    const now = Date.now()
+    if (pushDeadline === null) pushDeadline = now + MAX_SYNC_WAIT_MS
+    clearTimeout(pushTimeout)
     const owner = getCurrentStudyUserId()
     pushTimeout = setTimeout(() => {
-      if (!accountDataReady.value || owner !== getCurrentStudyUserId()) return
-      const snap = getSnapshot()
-      sync.pushAll(snap.stats, snap.todos, snap.settings, snap.calendar)
-    }, debounceMs)
+      if (!accountDataReady.value || owner !== getCurrentStudyUserId()) return cancelScheduledPush()
+      pushSnapshot()
+    }, Math.max(0, Math.min(debounceMs, pushDeadline - now)))
   }
 
   const loadAccountData = () => {
@@ -142,7 +155,7 @@ export function createStudyWorkspace({
         accountDataReady.value = false
         for (const [uid, snap] of memoryStashes) writeStoredJson(stashKey(uid), snap, storage)
         if (isMismatch()) {
-          if (pushTimeout) { clearTimeout(pushTimeout); pushTimeout = null }
+          cancelScheduledPush()
           pauseActiveTimer()
           const prevOwner = getLocalOwner() || auth.previousTokenUserId?.value || ''
           let persisted = true
@@ -162,7 +175,7 @@ export function createStudyWorkspace({
         else if (!localOwner) sync.resetBaseline?.()
 
         const snap = getSnapshot()
-        const { autoMerged, applyRemote } = await sync.syncOnLogin(snap.stats, snap.todos, snap.settings)
+        const { autoMerged, applyRemote } = await sync.syncOnLogin(snap.stats, snap.todos, snap.settings, getSnapshot)
         if (!stillCurrent()) return
         if (applyRemote) applyData(applyRemote, { markOwner: false })
         if (autoMerged) onAutoMerged()
@@ -200,8 +213,7 @@ export function createStudyWorkspace({
       await loadAccountData()
       return
     }
-    const snap = getSnapshot()
-    await sync.pushAll(snap.stats, snap.todos, snap.settings, snap.calendar)
+    await pushSnapshot(true)
   }
 
   const handleLogout = async () => {

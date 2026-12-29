@@ -873,8 +873,21 @@ const rollStudyDay = () => {
   studyStats.todayPomodoros = 0
   studyStats.lastDate = today
 }
-const addStudyTime = (seconds) => { rollStudyDay(); studyStats.totalStudyTime += seconds; studyStats.todayStudyTime += seconds; saveStats(); calendarRecordStudy(seconds) }
-const addPomodoro = () => { rollStudyDay(); studyStats.totalPomodoros++; studyStats.todayPomodoros++; saveStats(); calendarRecordPomodoro() }
+const addStudyTime = (seconds, day = getToday()) => {
+  rollStudyDay()
+  studyStats.totalStudyTime += seconds
+  if (day === studyStats.lastDate) studyStats.todayStudyTime += seconds
+  calendarRecordStudy(seconds, day)
+  saveStats()
+}
+const addPomodoro = (completedAt = Date.now()) => {
+  const day = formatLocalDate(new Date(completedAt))
+  rollStudyDay()
+  studyStats.totalPomodoros++
+  if (day === studyStats.lastDate) studyStats.todayPomodoros++
+  calendarRecordPomodoro(day)
+  saveStats()
+}
 const resetStats = () => { studyStats.totalStudyTime = 0; studyStats.totalPomodoros = 0; studyStats.todayStudyTime = 0; studyStats.todayPomodoros = 0; studyStats.lastDate = getToday(); saveStats() }
 const formatStudyTime = (seconds) => { const h = Math.floor(seconds / 3600); const m = Math.floor((seconds % 3600) / 60); return h > 0 ? `${h}小时${m}分钟` : `${m}分钟` }
 
@@ -1138,18 +1151,21 @@ const getPhaseDuration = (status = currentStatus.value) => {
   return minToSec(breakDuration.value)
 }
 const saveCurrentMusicPauseSettings = () => saveMusicPauseSettings(pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value)
-const recordFocusElapsed = (seconds) => {
-  if (seconds <= 0) return
+// endedAt 是最后一个完整计时秒的终点，后台恢复时可能比当前时间早很多。
+const recordFocusElapsed = (seconds, endedAt, flush = false) => {
   studyTimeCounter += seconds
-  if (studyTimeCounter >= 60) {
-    addStudyTime(Math.floor(studyTimeCounter / 60) * 60)
-    studyTimeCounter = studyTimeCounter % 60
-  }
-}
-const flushStudyTimeCounter = () => {
-  if (studyTimeCounter > 0) {
-    addStudyTime(studyTimeCounter)
-    studyTimeCounter = 0
+  let remaining = flush ? studyTimeCounter : Math.floor(studyTimeCounter / 60) * 60
+  let start = endedAt - studyTimeCounter * 1000
+  studyTimeCounter -= remaining
+  while (remaining > 0) {
+    const date = new Date(start)
+    const day = formatLocalDate(date)
+    // 按本地午夜切分，夏令时切换日不一定是 24 小时。
+    const midnight = date.setHours(24, 0, 0, 0)
+    const part = Math.min(remaining, Math.ceil((midnight - start) / 1000))
+    addStudyTime(part, day)
+    start += part * 1000
+    remaining -= part
   }
 }
 const shouldRecordFocus = () => timerMode.value === 'countdown' || (timerMode.value === 'pomodoro' && currentStatus.value === STATUS.FOCUS)
@@ -1189,7 +1205,7 @@ const notifyCountdownComplete = (completedAt) => {
 const moveToNextPhase = (completedStatus, completedAt) => {
   if (completedStatus === STATUS.FOCUS) {
     completedPomodoros.value++
-    addPomodoro()
+    addPomodoro(completedAt)
     if (completedPomodoros.value % pomodoroCount.value === 0) {
       currentStatus.value = STATUS.LONG_BREAK
     } else {
@@ -1297,10 +1313,7 @@ const timerUpdate = () => {
     const elapsedTotal = sessionElapsed + stopwatchBase
     stopwatchElapsed.value = elapsedTotal
     const delta = elapsedTotal - lastRecordedTimeLeft
-    if (delta > 0) {
-      recordFocusElapsed(delta)
-      flushStudyTimeCounter()
-    }
+    if (delta > 0) recordFocusElapsed(delta, phaseEndTime + sessionElapsed * 1000, true)
     lastRecordedTimeLeft = elapsedTotal
     scheduleNextTick()
     return
@@ -1310,10 +1323,7 @@ const timerUpdate = () => {
     const now = Date.now()
     if (now >= phaseEndTime) {
       const completedAt = phaseEndTime
-      if (lastRecordedTimeLeft > 0) {
-        recordFocusElapsed(lastRecordedTimeLeft)
-        flushStudyTimeCounter()
-      }
+      recordFocusElapsed(lastRecordedTimeLeft, completedAt, true)
       timeLeft.value = 0
       lastRecordedTimeLeft = 0
       isRunning.value = false
@@ -1323,7 +1333,7 @@ const timerUpdate = () => {
     }
     const remaining = Math.max(0, Math.ceil((phaseEndTime - now) / 1000))
     const elapsed = Math.max(0, lastRecordedTimeLeft - remaining)
-    if (elapsed > 0) recordFocusElapsed(elapsed)
+    if (elapsed > 0) recordFocusElapsed(elapsed, phaseEndTime - remaining * 1000)
     timeLeft.value = remaining
     lastRecordedTimeLeft = remaining
     scheduleNextTick()
@@ -1338,10 +1348,7 @@ const timerUpdate = () => {
   while (isRunning.value && phaseEndTime && now >= phaseEndTime && guard < 100) {
     const completedStatus = currentStatus.value
     const completedAt = phaseEndTime
-    if (completedStatus === STATUS.FOCUS && lastRecordedTimeLeft > 0) {
-      recordFocusElapsed(lastRecordedTimeLeft)
-      flushStudyTimeCounter()
-    }
+    if (completedStatus === STATUS.FOCUS) recordFocusElapsed(lastRecordedTimeLeft, completedAt, true)
     completedPhases.push({ completedStatus, completedAt })
     moveToNextPhase(completedStatus, completedAt)
     guard++
@@ -1362,12 +1369,13 @@ const timerUpdate = () => {
 
   const remaining = Math.max(0, Math.ceil((phaseEndTime - now) / 1000))
   const elapsed = Math.max(0, lastRecordedTimeLeft - remaining)
-  if (currentStatus.value === STATUS.FOCUS && elapsed > 0) recordFocusElapsed(elapsed)
+  if (currentStatus.value === STATUS.FOCUS && elapsed > 0) recordFocusElapsed(elapsed, phaseEndTime - remaining * 1000)
   timeLeft.value = remaining
   lastRecordedTimeLeft = remaining
   scheduleNextTick()
 }
 const preloadNotificationAudio = () => {
+  if (notificationVolume.value <= 0) return
   try {
     if (!preloadedAudio) {
       preloadedAudio = new Audio('/BreakOrWork.mp3')
@@ -1407,10 +1415,7 @@ const pauseTimer = () => {
       stopwatchElapsed.value = elapsedTotal
       stopwatchBase = elapsedTotal
       const delta = elapsedTotal - lastRecordedTimeLeft
-      if (delta > 0) {
-        recordFocusElapsed(delta)
-        flushStudyTimeCounter()
-      }
+      if (delta > 0) recordFocusElapsed(delta, phaseEndTime + sessionElapsed * 1000, true)
       phaseEndTime = null
     }
     clearScheduledTick()
@@ -1420,11 +1425,10 @@ const pauseTimer = () => {
   if (phaseEndTime) {
     const remaining = Math.max(0, Math.ceil((phaseEndTime - Date.now()) / 1000))
     const elapsed = Math.max(0, lastRecordedTimeLeft - remaining)
-    if (shouldRecordFocus() && elapsed > 0) recordFocusElapsed(elapsed)
+    if (shouldRecordFocus()) recordFocusElapsed(elapsed, phaseEndTime - remaining * 1000, true)
     timeLeft.value = remaining
     lastRecordedTimeLeft = remaining
   }
-  if (shouldRecordFocus()) flushStudyTimeCounter()
   if (phaseEndTime) {
     phaseEndTime = null
   }
@@ -1468,6 +1472,7 @@ const switchMode = (mode) => {
 }
 const playNotificationSound = () => {
   const volume = notificationVolume.value
+  if (volume <= 0) return
   const playAt = (audio) => {
     audio.currentTime = 0
     audio.volume = volume
