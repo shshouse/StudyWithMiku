@@ -106,7 +106,7 @@ function createAppFixture({ userAgent = 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac
       this.options = options
       this.mode = 'mini'
       this.container = createEventTarget(['aplayer-fixed', 'aplayer-narrow'])
-      this.template = { list: listEl, listOl: listOlEl }
+      this.template = { list: listEl, listOl: listOlEl, title: { textContent: '' } }
       this.audio = { paused: true, volume: 1, duration: 0, currentTime: 0 }
       this.events = new Map()
       this.list = {
@@ -148,6 +148,7 @@ function createAppFixture({ userAgent = 'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac
     '@vueuse/core': { useFullscreen: () => ({ isFullscreen: vue.ref(false), toggle: async () => {} }) },
     './utils/cache.js': { preloadVideos: async urls => { preloadedBatches.push(urls) } },
     './utils/eventBus.js': eventBus,
+    './utils/musicPlayback.js': { installMusicPlayback: () => () => {} },
     './utils/aplayerReset.js': { isListSwitchSuppressed: () => false, installAPlayerErrorGuard() {} },
     './composables/useMusic.js': {
       useMusic: () => ({

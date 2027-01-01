@@ -225,7 +225,7 @@
                 <div class="setting-group setting-group-row">
                   <label>歌单ID</label>
                   <input type="text" v-model="inputPlaylistId" placeholder="歌单ID 或分享链接" class="playlist-id-input" @keyup.enter="applyPlaylist"/>
-                  <button class="action-btn apply-btn" :disabled="musicLoading" @click="applyPlaylist">获取</button>
+                  <button class="action-btn apply-btn" :disabled="musicLoading" @click="applyPlaylist">{{ musicLoading ? '获取中…' : '获取' }}</button>
                 </div>
                 <div v-if="importProgress" class="import-progress">匹配中 {{ importProgress.done }}/{{ importProgress.total }}</div>
                 <div class="playlist-actions">
@@ -1000,6 +1000,10 @@ const shareCurrentSong = () => {
   const index = ap.list?.index ?? 0
   const song = songs.value[index]
   if (!song) return
+  if (song.queueAdded) {
+    triggerSyncToastText('单曲点播暂不支持聊天室分享', '当前分享卡片只支持歌单内歌曲')
+    return
+  }
   const pn = playlistId.value === DEFAULT_PLAYLIST_ID
     ? '默认歌单'
     : (recommendPlaylists.find(r => r.platform === platform.value && r.playlistId === playlistId.value)?.name || '自定义歌单')

@@ -34,6 +34,31 @@ const installStorages = (t) => {
   return { local, session }
 }
 
+test('imported matches rebuild independent media chains from the matched identity, not stale session URLs', async t => {
+  const { session } = installStorages(t)
+  saveCachedImport('spotify', 'example', {
+    name: 'test list',
+    items: [
+      { title: 'local title', matchedName: 'test one', matchedArtist: 'artist', neteaseId: '123', cover: 'https://img.example/test.jpg' },
+      { title: 'unmatched' },
+      { title: 'test two', neteaseId: '456' },
+    ],
+  })
+  session.setItem('import_songs_spotify_example_320', JSON.stringify({ templated: true, songs: [{ url: '/old.mp3' }] }))
+  const { songs } = await loadImportedPlaylist('spotify', 'example', { bitrate: '320' })
+  assert.deepEqual(songs.map(s => s.sourceId), ['123', '456'])
+  for (const song of songs) {
+    assert.equal(song.source, 'netease')
+    assert.equal(song.url, song.audioSources[0])
+    assert.ok(song.audioSources.length > 1)
+    assert.equal(new URL(song.url).searchParams.get('id'), song.sourceId)
+    assert.equal(new URL(song.url).searchParams.get('br'), '320')
+    assert.equal(song.lrc, '')
+  }
+  assert.equal(songs[0].name, 'test one')
+  assert.equal(songs[0].coverSources[0], 'https://img.example/test.jpg?param=300y300')
+})
+
 test('0-match or upstream risk-control failure never writes dead cache to localStorage and classifies error', async (t) => {
   const { local } = installStorages(t)
 

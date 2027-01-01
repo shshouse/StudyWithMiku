@@ -118,7 +118,7 @@
                   loading="lazy"
                   decoding="async"
                   referrerpolicy="no-referrer"
-                  @error="onMusicCoverError($event)"
+                  @error="onMusicCoverError($event, renderMusicShare(message.content))"
                 />
                 <div v-else class="chat-music-cover chat-music-cover-fallback" aria-hidden="true">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -244,7 +244,7 @@
 import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from 'vue'
 import { STICKER_IDS, getStickerId, getStickerUrl, buildStickerMessage } from '../data/stickers.js'
 import { parseMusicShareMessage, parseCountdownShareMessage, buildPicUrl } from '../data/musicShare.js'
-import { getActiveMetingApi } from '../services/meting.js'
+import { getCoverApi } from '../services/meting.js'
 import { buildReplyMessage, parseReplyMessage } from '../data/replyMessage.js'
 import { getCountdownDays } from '../composables/useCountdown.js'
 import { useGeoLocation } from '../composables/useGeoLocation.js'
@@ -348,7 +348,10 @@ const getCountdownText = (content) => {
   return `已过 ${-days} 天 · ${c.date}`
 }
 
-const getMusicCover = (share) => buildPicUrl(getActiveMetingApi(), share.platform, share.cover)
+const getMusicCover = (share, index = 0) => {
+  const api = getCoverApi(share.platform, index)
+  return api ? buildPicUrl(api, share.platform, share.cover) : ''
+}
 
 const onMusicShareClick = (share) => {
   if (typeof props.onPlaySharedSong === 'function') {
@@ -356,9 +359,17 @@ const onMusicShareClick = (share) => {
   }
 }
 
-const onMusicCoverError = (e) => {
+const onMusicCoverError = (e, share) => {
   const img = e.target
-  if (!img) return
+  if (!img || !share) return
+  const current = img.getAttribute('src')
+  for (let i = 0; getCoverApi(share.platform, i); i++) {
+    if (current !== getMusicCover(share, i)) continue
+    const next = getMusicCover(share, i + 1)
+    if (!next || next === current) break
+    img.src = next
+    return
+  }
   img.style.visibility = 'hidden'
 }
 

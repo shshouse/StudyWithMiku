@@ -21,7 +21,7 @@ export default defineConfig({
     analyticsPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'robots.txt', '*.mp3', '*.mp4'],
+      includeAssets: ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'robots.txt'],
       manifest: {
         name: 'Study With Miku - 初音未来主题自习室',
         short_name: 'Study With Miku',
@@ -60,7 +60,7 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,mp3}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg}'],
         maximumFileSizeToCacheInBytes: 100 * 1024 * 1024,
         navigateFallback: null,
         runtimeCaching: [

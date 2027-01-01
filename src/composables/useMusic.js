@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { fetchPlaylist, getStoredConfig, saveConfig, DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE, BITRATE_OPTIONS } from '../services/meting.js'
 import { loadImportedPlaylist, isImportPlatform, clearCachedImport, clearSessionSongs } from '../services/playlistImport.js'
 import { localSongsData } from '../data/localSongs.js'
+import { getAPlayerInstance } from '../utils/eventBus.js'
 
 const songs = ref([])
 const loading = ref(false)
@@ -100,7 +101,7 @@ export const useMusic = () => {
             }
           },
         })
-        if (requestId !== loadRequestId) return null
+        if (requestId !== loadRequestId || result.error === 'aborted') return null
         lastImportStats.value = {
           matched: result.matched,
           total: result.total,
@@ -128,9 +129,8 @@ export const useMusic = () => {
         return true
       }
     } catch (error) {
-      if (requestId === loadRequestId && error?.name !== 'AbortError') {
-        console.error('Load meting songs error:', error)
-      }
+      if (requestId !== loadRequestId || error?.name === 'AbortError') return null
+      console.error('Load meting songs error:', error)
     } finally {
       if (activeLoadController === controller) {
         activeLoadController = null
@@ -143,8 +143,13 @@ export const useMusic = () => {
     return false
   }
 
-  const loadSongs = () => {
-    return loadMetingSongs(metingConfig.value.platform, playlistId.value)
+  const loadSongs = async () => {
+    const ok = await loadMetingSongs(metingConfig.value.platform, playlistId.value)
+    if (import.meta.env?.DEV && ok === false && !loading.value && !songs.value.length) {
+      songs.value = localSongsData.special_music.map(song => ({ ...song, source: 'local' }))
+      return true
+    }
+    return ok
   }
 
   const updateMetingPlaylist = (targetPlatform, id) => {
@@ -196,6 +201,60 @@ export const useMusic = () => {
     return loadMetingSongs('netease', DEFAULT_PLAYLIST_ID)
   }
 
+  const addSongToQueue = (song, placement = 'end') => {
+    const player = getAPlayerInstance()
+    if (loading.value || !song?.url || !player?.list?.add) return false
+    const queuedSong = {
+      name: String(song.name || '').slice(0, 200),
+      artist: String(song.artist || '').slice(0, 200),
+      url: String(song.url),
+      cover: String(song.cover || ''),
+      lrc: song.lrc || '',
+      source: String(song.source || ''),
+      sourceId: String(song.sourceId || ''),
+      audioSources: song.audioSources ? [...song.audioSources] : undefined,
+      coverSources: song.coverSources ? [...song.coverSources] : undefined,
+      duration: song.duration || 0,
+      queueAdded: true,
+    }
+
+    const oldLength = player.list.audios.length
+    const currentIndex = player.list.index
+    const playNext = placement === 'next' && currentIndex >= 0 && currentIndex < oldLength
+    // APlayer 1.10.1 replaces audios and reshuffles randomOrder on every add.
+    const shuffle = player.options?.order === 'random'
+    const previousOrder = shuffle && player.randomOrder?.length === oldLength ? [...player.randomOrder] : null
+    player.list.add(queuedSong)
+
+    const audios = player.list.audios
+    if (shuffle && oldLength) {
+      // Keep audio and lyric indexes stable; only change the playback order.
+      const order = previousOrder || player.randomOrder.filter(index => index !== oldLength)
+      order.splice(playNext ? order.indexOf(currentIndex) + 1 : order.length, 0, oldLength)
+      player.randomOrder = order
+    } else if (playNext && currentIndex + 1 < oldLength) {
+      const targetIndex = currentIndex + 1
+      audios.splice(targetIndex, 0, audios.pop())
+
+      // parsed is a sparse, index-based cache, not a complete copy of the list.
+      const parsed = player.lrc?.parsed
+      if (parsed && targetIndex < parsed.length) parsed.splice(targetIndex, 0, undefined)
+
+      const listOl = player.template?.listOl
+      if (listOl?.children?.length === audios.length) {
+        listOl.insertBefore(listOl.children[oldLength], listOl.children[targetIndex])
+        for (let index = targetIndex; index < audios.length; index++) {
+          const number = listOl.children[index].querySelector('.aplayer-list-index')
+          if (number) number.textContent = String(index + 1)
+        }
+        player.template.listCurs = player.container.querySelectorAll('.aplayer-list-cur')
+      }
+    }
+
+    songs.value = [...audios]
+    return true
+  }
+
   return {
     songs,
     loading,
@@ -218,6 +277,7 @@ export const useMusic = () => {
     applyCustomPlaylist,
     refreshImportedPlaylist,
     resetToLocal,
+    addSongToQueue,
     isImportPlatform,
     DEFAULT_PLAYLIST_ID,
     PLATFORMS,

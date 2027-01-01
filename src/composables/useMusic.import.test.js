@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { localSongsData } from '../data/localSongs.js'
 
 const createMockStorage = () => {
   const map = new Map()
@@ -42,4 +43,22 @@ test('removeCustomPlaylist clears imported playlist caches and setBitrate return
 test('bilibili platform is hidden from selectable PLATFORMS while netease, tencent, and spotify remain available', () => {
   const music = useMusic()
   assert.deepEqual(music.PLATFORMS.map(p => p.value), ['netease', 'tencent', 'spotify'])
+})
+
+test('local and special playlists keep local media intact alongside normalized remote tracks', async t => {
+  const music = useMusic()
+  const fixture = [{ name: 'Test', id: '1234', url: 'https://ignored.invalid/audio', lrc: 'https://ignored.invalid/lyrics' }]
+  const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(fixture))
+  const originals = structuredClone(localSongsData.special_music)
+  assert.equal(await music.applyCustomPlaylist('local', 'special_music'), true)
+  assert.equal(fetch.mock.callCount(), 0)
+  assert.deepEqual(music.songs.value, originals)
+  assert.equal(await music.applyCustomPlaylist('netease', '8894040639'), true)
+  assert.equal(fetch.mock.callCount(), 1)
+  const [remote, ...locals] = music.songs.value
+  assert.equal(remote.sourceId, '1234')
+  assert.equal(remote.lrc, '')
+  assert.ok(remote.audioSources.length > 1)
+  assert.deepEqual(locals, originals)
+  assert.deepEqual(localSongsData.special_music, originals)
 })

@@ -1,158 +1,64 @@
-const DEFAULT_PLAYLIST_ID = '17543418420'
-const DEFAULT_BITRATE = '2000'
-const REQUEST_TIMEOUT_MS = 6000
 import { songNameMap } from '../data/songNameMap.js'
+import { createMusicClient, METING_BASES, MUSIC_PROVIDERS } from './musicProviders.js'
 import { WORKER_API_BASE, fetchJsonWithTimeout } from '../utils/workerApi.js'
+export { MUSIC_PROVIDERS, safeText as defuseHtml } from './musicProviders.js'
 
-export { DEFAULT_PLAYLIST_ID, DEFAULT_BITRATE }
-
+export const DEFAULT_PLAYLIST_ID = '17543418420'
+export const DEFAULT_BITRATE = '2000'
 export const BITRATE_OPTIONS = [
   { value: '2000', label: '高音质' },
   { value: '320', label: '标准音质' },
 ]
 
-const buildPlaylistUrl = (apiBase, server, id, bitrate) => {
-  let url = `${apiBase}?server=${encodeURIComponent(server)}&type=playlist&id=${encodeURIComponent(id)}`
-  if (bitrate && bitrate !== '320') url += `&br=${encodeURIComponent(bitrate)}`
-  return url
+// Each capability selects its own providers; metadata never changes the audio chain.
+const client = createMusicClient()
+export const searchSongs = client.searchSongs
+export const fetchLyrics = client.fetchLyrics
+export const getAudioDuration = client.getAudioDuration
+export const getCoverApi = (source = 'netease', index = 0) => {
+  const mirrors = (MUSIC_PROVIDERS.cover[source] || []).filter(provider => provider !== 'direct')
+  return METING_BASES[mirrors[index]] || ''
 }
+export const SEARCH_SOURCES = [
+  { value: 'netease', label: '网易云' },
+  { value: 'tencent', label: 'QQ音乐' },
+]
 
-const mapSongName = (originalName, id) => {
-  const cleanName = originalName.replace(/\s*-\s*STUDY WITH MIKU ver.\s*-\s*$/, '')
-  return id === DEFAULT_PLAYLIST_ID && songNameMap[cleanName] ? songNameMap[cleanName] : originalName
-}
-
-const buildSongUrl = (apiBase, server, id, bitrate) => {
-  let url = `${apiBase}?server=${encodeURIComponent(server)}&type=song&id=${encodeURIComponent(id)}`
-  if (bitrate && bitrate !== '320') url += `&br=${encodeURIComponent(bitrate)}`
-  return url
-}
-
-export const defuseHtml = (value) => String(value ?? '')
-  .replace(/</g, '＜')
-  .replace(/>/g, '＞')
-  .replace(/"/g, '＂')
-
-const normalizeSongs = (data, id) => data.map(song => {
-  const originalName = song.title || song.name
-  return {
-    name: defuseHtml(mapSongName(originalName, id)),
-    artist: defuseHtml(song.author || song.artist || ''),
-    url: song.url,
-    cover: song.pic || song.cover,
-    lrc: song.lrc ? defuseHtml(song.lrc) : song.lrc
-  }
-})
-
-const env = import.meta.env || {}
-
-const readApiBases = () => {
-  return [...new Set([
-    env.VITE_METING_API_1 || env.VITE_METING_API,
-    env.VITE_METING_API_2,
-  ].filter(Boolean))]
-}
-
-export const createMetingClient = (apiBases) => {
-  let activeIndex = 0
-
-  const getActiveApi = () => apiBases[activeIndex] || ''
-
-  const requestPlaylist = async (apiBase, server, id, bitrate, signal) => {
-    const data = await fetchJsonWithTimeout(buildPlaylistUrl(apiBase, server, id, bitrate), {
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      signal,
+export async function fetchPlaylist(source = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE, { signal } = {}) {
+  try {
+    const songs = await client.fetchPlaylist(source, id, bitrate, signal)
+    if (source !== 'netease' || id !== DEFAULT_PLAYLIST_ID) return songs
+    return songs.map(song => {
+      const clean = song.name.replace(/\s*-\s*STUDY WITH MIKU ver.\s*-\s*$/, '')
+      return { ...song, name: songNameMap[clean] || song.name }
     })
-    if (!Array.isArray(data)) throw new Error('响应不是歌曲数组')
-    if (data.length === 0) throw new Error('歌单为空')
-    return data
-  }
-
-  const fetchPlaylist = async (server = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE, { signal } = {}) => {
-    if (apiBases.length === 0) {
-      console.error('Meting API 未配置')
-      return []
-    }
-
-    let lastError = null
-    for (let offset = 0; offset < apiBases.length; offset++) {
-      if (signal?.aborted) return []
-      const index = (activeIndex + offset) % apiBases.length
-      const apiBase = apiBases[index]
-      try {
-        const data = await requestPlaylist(apiBase, server, id, bitrate, signal)
-        activeIndex = index
-        return normalizeSongs(data, id)
-      } catch (error) {
-        if (signal?.aborted || error?.name === 'AbortError') return []
-        lastError = error
-        console.warn('Meting API 请求失败', apiBase, error)
-      }
-    }
-    console.error('Meting API 全部不可用', lastError)
+  } catch (error) {
+    if (!signal?.aborted) console.error('所有歌单接口均不可用', error)
     return []
   }
-
-  const requestSong = async (apiBase, server, id, bitrate, signal) => {
-    const data = await fetchJsonWithTimeout(buildSongUrl(apiBase, server, id, bitrate), {
-      timeoutMs: REQUEST_TIMEOUT_MS,
-      signal,
-    })
-    if (!Array.isArray(data) || data.length === 0) throw new Error('歌曲为空')
-    return data
-  }
-
-  const fetchSong = async (server = 'netease', id, bitrate = DEFAULT_BITRATE, { signal } = {}) => {
-    if (apiBases.length === 0 || !id) return null
-    for (let offset = 0; offset < apiBases.length; offset++) {
-      if (signal?.aborted) return null
-      const index = (activeIndex + offset) % apiBases.length
-      const apiBase = apiBases[index]
-      try {
-        const data = await requestSong(apiBase, server, id, bitrate, signal)
-        activeIndex = index
-        const normalized = normalizeSongs(data, '')
-        return normalized[0] || null
-      } catch (error) {
-        if (signal?.aborted || error?.name === 'AbortError') return null
-        console.warn('Meting 单曲请求失败', apiBase, id, error)
-      }
-    }
-    return null
-  }
-
-  return { fetchPlaylist, fetchSong, getActiveApi }
 }
 
-const defaultClient = createMetingClient(readApiBases())
-
-export const fetchPlaylist = defaultClient.fetchPlaylist
-export const fetchSongById = defaultClient.fetchSong
-export const getActiveMetingApi = defaultClient.getActiveApi
-
-export const getStoredConfig = () => {
-  return {
-    platform: localStorage.getItem('music_platform') || 'netease',
-    id: DEFAULT_PLAYLIST_ID
-  }
-}
-
+export const getStoredConfig = () => ({
+  platform: localStorage.getItem('music_platform') || 'netease',
+  id: DEFAULT_PLAYLIST_ID,
+})
 export const saveConfig = (platform, id) => {
   localStorage.setItem('music_platform', platform)
   localStorage.setItem('music_id', id)
 }
-const getPlaylistNameUrl = (platform, id) => {
-  if (!WORKER_API_BASE || !platform || !id) return ''
-  return `${WORKER_API_BASE}/playlist-name?platform=${encodeURIComponent(platform)}&id=${encodeURIComponent(id)}`
-}
 
-export const fetchPlaylistName = async (platform, id) => {
-  const url = getPlaylistNameUrl(platform, id)
-  if (!url) return ''
-  try {
-    const data = await fetchJsonWithTimeout(url, { timeoutMs: 4000 })
-    return typeof data?.name === 'string' ? data.name.trim() : ''
-  } catch {
-    return ''
+const nameCache = new Map()
+export async function fetchPlaylistName(source, id) {
+  const key = `${source}:${id}`
+  if (nameCache.has(key)) return nameCache.get(key)
+  let name = await client.fetchPlaylistName(source, id)
+  if (!name && WORKER_API_BASE && source && id) {
+    const params = new URLSearchParams({ platform: source, id })
+    try {
+      const data = await fetchJsonWithTimeout(`${WORKER_API_BASE}/playlist-name?${params}`, { timeoutMs: 4000 })
+      if (typeof data?.name === 'string') name = data.name.trim()
+    } catch { /* Playlist labels are optional. */ }
   }
+  if (name) nameCache.set(key, name)
+  return name
 }

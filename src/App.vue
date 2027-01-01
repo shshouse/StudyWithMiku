@@ -5,8 +5,8 @@
       :key="i"
       :ref="el => (videoEls[i] = el)"
       :class="['video-background', { show: i === shownSlot, 'video-background-focus-left-mobile': i === shownSlot && currentVideoName === '1.mp4' }]"
-      :src="slot.src"
-      autoplay
+      :src="slot.src || undefined"
+      :autoplay="i === activeSlot"
       muted
       loop
       playsinline
@@ -34,6 +34,8 @@
     
     <!-- APlayer 播放器 -->
     <div id="aplayer" class="aplayer-container"></div>
+    <SongPicker v-if="aplayerInitialized && showControls" :player="aplayer"
+      @focus-change="pickerFocused = $event; onMouseMove()" />
 
     <transition name="fade">
       <div v-if="audioErrorToast" class="audio-error-toast">{{ audioErrorToast }}</div>
@@ -52,6 +54,11 @@ import { useMusic } from './composables/useMusic.js'
 import { useCrossfade } from './composables/useCrossfade.js'
 import { getVideoIndex, saveVideoIndex, getMusicIndex, saveMusicIndex } from './utils/userSettings.js'
 import PomodoroTimer from './components/PomodoroTimer.vue'
+import SongPicker from './components/SongPicker.vue'
+import { installMusicPlayback } from './utils/musicPlayback.js'
+let cleanupMusicPlayback = () => {}
+
+const pickerFocused = ref(false)
 
 const APLAYER_SETTINGS_KEY = 'aplayer_settings'
 
@@ -110,7 +117,7 @@ const startHideTimer = () => {
     clearTimeout(inactivityTimer.value)
   }
   inactivityTimer.value = setTimeout(() => {
-    if (!isHoveringUI.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
+    if (!isHoveringUI.value && !pickerFocused.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
       showControls.value = false
       document.body.style.cursor = 'none'
     }
@@ -124,7 +131,7 @@ const onMouseMove = () => {
 }
 
 const onMouseLeave = () => {
-  if (!isHoveringUI.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
+  if (!isHoveringUI.value && !pickerFocused.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
     showControls.value = false
     document.body.style.cursor = 'none'
   }
@@ -240,12 +247,9 @@ const applyVideoSwitch = () => {
     videoEls[nextIdx]?.play().catch(() => {})
     setTimeout(() => {
       videoSwitching = false
-      const idle = videoSlots.value[activeSlot.value === 0 ? 1 : 0]
-      const nextUrl = videos[(currentVideoIndex.value + 1) % videos.length]
-      if (idle.src !== nextUrl) {
-        idle.src = nextUrl
-        idle.ready = false
-      }
+      videoSlots.value[prevIdx] = { src: '', ready: false }
+      prevEl?.removeAttribute('src')
+      prevEl?.load()
     }, VIDEO_FADE_MS)
   }, VIDEO_FADE_MS)
 }
@@ -499,7 +503,7 @@ onMounted(() => {
       fixed: true,
       autoplay: false,
       audio: [],
-      lrcType: 3,
+      lrcType: 1,
       theme: '#2980b9',
       loop: savedSettings.loop,
       order: savedSettings.order,
@@ -514,7 +518,8 @@ onMounted(() => {
     aplayer.value.on('listswitch', (e) => {
       if (isListSwitchSuppressed(aplayer.value)) return
       saveMusicIndex(e.index)
-      syncMediaSession(true)
+      // APlayer 先发出 listswitch，随后才更新 list.index。
+      Promise.resolve().then(() => syncMediaSession(true))
     })
     installAPlayerErrorGuard(aplayer.value, {
       onErrorToast: showAudioErrorToast,
@@ -568,9 +573,11 @@ onMounted(() => {
       }, 50)
     }
     
+    // Show controls as soon as APlayer mounts, independent of playlist latency.
     const playerElement = document.getElementById('aplayer')
     if (playerElement) {
       playerElement.style.transition = 'opacity 0.3s ease'
+      playerElement.style.opacity = '1'
       playerElement.style.pointerEvents = 'auto'
       playerElement.addEventListener('mouseenter', onUIMouseEnter)
       playerElement.addEventListener('mouseleave', onUIMouseLeave)
@@ -596,25 +603,22 @@ onMounted(() => {
     }
     aplayerInitialized.value = true
     setAPlayerInstance(aplayer.value)
+    cleanupMusicPlayback = installMusicPlayback(aplayer.value, { onCoverChange: () => syncMediaSession(true) })
     setupCrossfade(aplayer.value, () => syncMediaSession(true))
     syncMediaSession(true)
 
-    const revealPlayer = () => {
-      if (playerElement) playerElement.style.opacity = '1'
-    }
-    const revealTimer = setTimeout(revealPlayer, 1200)
-
+    aplayer.value.template.title.textContent = '正在加载歌单…'
     loadSongs().then((loaded) => {
-      clearTimeout(revealTimer)
-      if (!aplayer.value) return
-      if (loaded === true && aplayer.value.list.audios.length === 0 && songs.value.length > 0) {
+      if (!aplayer.value || loaded === null || aplayer.value.list.audios.length) return
+      if (loaded === true && songs.value.length > 0) {
         aplayer.value.list.add(songs.value)
         if (savedMusicIndex > 0 && savedMusicIndex < songs.value.length) {
           aplayer.value.list.switch(savedMusicIndex)
         }
         syncMediaSession(true)
+      } else {
+        aplayer.value.template.title.textContent = '暂无歌曲'
       }
-      revealPlayer()
     })
 
     if (!savedSettings.lrcShow) {
@@ -688,6 +692,7 @@ onUnmounted(() => {
   document.removeEventListener('visibilitychange', handleMediaSessionVisibilityChange)
   if (aplayer.value) {
     cleanupCrossfade(aplayer.value)
+    cleanupMusicPlayback()
     aplayer.value.destroy()
   }
 })
@@ -1020,4 +1025,3 @@ onUnmounted(() => {
 }
 
 </style>
-

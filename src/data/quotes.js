@@ -1,3 +1,5 @@
+import { fetchJsonWithTimeout } from '../utils/workerApi.js'
+
 export const quotesList = [
   // { text: '', source: '' },
   { text: '学习25分钟，休息5分钟的番茄工作法有利于保持注意力集中呢', source: '松灰酸' },
@@ -75,9 +77,7 @@ export const getRandomQuote = () => {
 const HITOKOTO_API = 'https://v1.hitokoto.cn/?c=a&c=d&c=i&c=k'
 export const getRandomHitokotoFromApi = async () => {
   try {
-    const response = await fetch(HITOKOTO_API, { signal: AbortSignal.timeout(5000) })
-    if (!response.ok) return null
-    const data = await response.json()
+    const data = await fetchJsonWithTimeout(HITOKOTO_API, { timeoutMs: 5000 })
     if (!data.hitokoto) return null
     const source = [data.from_who, data.from && `《${data.from}》`].filter(Boolean).join(' ')
     return { text: data.hitokoto, source }

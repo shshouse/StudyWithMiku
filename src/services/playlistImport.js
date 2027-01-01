@@ -1,4 +1,5 @@
-import { DEFAULT_BITRATE, defuseHtml, fetchSongById } from './meting.js'
+import { DEFAULT_BITRATE, defuseHtml } from './meting.js'
+import { normalizeSong } from './musicProviders.js'
 import { WORKER_API_BASE, WorkerHttpError, fetchJsonWithTimeout } from '../utils/workerApi.js'
 
 export const IMPORT_PLATFORMS = ['spotify', 'bilibili']
@@ -428,8 +429,20 @@ export const buildSongs = async (
   platform,
   id,
   items,
-  { bitrate = DEFAULT_BITRATE, refresh = false, signal, fetchSongByIdImpl = fetchSongById, now = Date.now() } = {}
+  { bitrate = DEFAULT_BITRATE, refresh = false, signal, fetchSongByIdImpl, now = Date.now() } = {}
 ) => {
+  if (signal?.aborted) return []
+  // 已匹配的网易云曲目可直接按 ID 重建各能力链，不复用旧会话的签名直链或歌词。
+  if (!fetchSongByIdImpl) {
+    return items.filter(item => item?.neteaseId).map(item => normalizeSong({
+      id: item.neteaseId,
+      name: item.matchedName || item.title,
+      artist: item.matchedArtist || item.artist,
+      cover: formatCoverUrl(item.cover),
+    }, 'netease', bitrate)).filter(Boolean)
+  }
+
+  // 外部单曲解析器仍可使用原来的模板/短期直链缓存策略。
   const cachedSongs = refresh ? null : getSessionSongs(platform, id, bitrate, now)
   if (cachedSongs) return cachedSongs
 
@@ -495,7 +508,7 @@ export const loadImportedPlaylist = async (
   const nowFn = deps.now || Date.now
   const apiBase = 'apiBase' in deps ? deps.apiBase : WORKER_API_BASE
   const fetchImpl = deps.fetchImpl
-  const fetchSongByIdImpl = deps.fetchSongByIdImpl || fetchSongById
+  const fetchSongByIdImpl = deps.fetchSongByIdImpl
 
   const prevCached = getCachedImport(platform, id, { now: nowFn() })
   let cached = (refresh || syncTracks) ? null : prevCached

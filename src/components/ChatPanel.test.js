@@ -6,6 +6,7 @@ import { parse, compileScript } from '@vue/compiler-sfc'
 import * as stickers from '../data/stickers.js'
 import * as musicShare from '../data/musicShare.js'
 import * as replies from '../data/replyMessage.js'
+import { getCoverApi } from '../services/meting.js'
 
 const source = readFileSync(new URL('./ChatPanel.vue', import.meta.url), 'utf8')
 const { descriptor } = parse(source)
@@ -14,7 +15,7 @@ const script = compileScript(descriptor, { id: 'chat-panel-test', genDefaultAs: 
     (_, names, path) => `const { ${names} } = ${path === 'vue' ? 'Vue' : 'dependencies'};`)
 const ChatPanel = new Function('Vue', 'dependencies', `${script}; return __component`)(Vue, {
   ...stickers, ...musicShare, ...replies,
-  getActiveMetingApi: () => '', getCountdownDays: () => 0,
+  getCoverApi, getCountdownDays: () => 0,
   useGeoLocation: () => ({ location: Vue.ref(''), detect() {} }),
 })
 ChatPanel.render = () => Vue.h('div')
@@ -96,6 +97,24 @@ const mountPanel = async (t, { storedEntries = [], containerOptions, ...values }
   await settle()
   return { state, props, container, stored }
 }
+
+test('shared covers retry the next mirror only for a picture ID', async t => {
+  const { state } = await mountPanel(t)
+  const share = { platform: 'tencent', cover: 'albumMid' }
+  const img = { style: {}, src: state.getMusicCover(share), getAttribute() { return this.src } }
+  assert.equal(new URL(img.src).hostname, 'api.qijieya.cn')
+  state.onMusicCoverError({ target: img }, share)
+  assert.equal(new URL(img.src).hostname, 'api.injahow.cn')
+  assert.equal(new URL(img.src).searchParams.get('id'), share.cover)
+  state.onMusicCoverError({ target: img }, share)
+  assert.equal(img.style.visibility, 'hidden')
+  share.cover = '/local.jpg'
+  img.src = state.getMusicCover(share)
+  img.style.visibility = ''
+  state.onMusicCoverError({ target: img }, share)
+  assert.equal(img.src, '/local.jpg')
+  assert.equal(img.style.visibility, 'hidden')
+})
 
 test('incoming messages from others never auto-scroll even when already at bottom', async t => {
   const list = Array.from({ length: 10 }, (_, i) => message(i + 1))
