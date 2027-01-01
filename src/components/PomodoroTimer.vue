@@ -733,7 +733,7 @@ const resetPomodoroSettings = ({ persist = true } = {}) => {
 }
 
 const inputPlaylistId = ref('')
-const selectedPlatform = ref(platform.value)
+const selectedPlatform = ref(PLATFORMS.some(p => p.value === platform.value) ? platform.value : 'netease')
 const selectedBitrate = ref(bitrate.value)
 
 watch(selectedBitrate, async (newVal) => {
@@ -907,12 +907,12 @@ const applyPlaylist = async () => {
   if (!raw) return
 
   const parsed = extractPlaylistId(raw)
+  if (parsed.platform === 'bilibili') {
+    triggerSyncToastText('B站收藏夹导入暂不可用', '暂支持网易云、QQ音乐和 Spotify')
+    return
+  }
   if (!parsed.id) {
-    if (parsed.platform === 'bilibili') {
-      triggerSyncToastText('请粘贴收藏夹完整链接', '不支持 b23.tv 短链')
-    } else {
-      triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
-    }
+    triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
     return
   }
   if (parsed.platform && parsed.platform !== selectedPlatform.value) {
@@ -1753,7 +1753,7 @@ const handleVisibilityChange = () => {
 .settings-panel { background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(30px); border-radius: 20px; border: 1px solid rgba(255, 255, 255, 0.2); width: 90%; max-width: 550px; height: 70vh; max-height: 90vh; overflow: hidden; display: flex; flex-direction: column; }
 
 @media (max-width: 768px) {
-  .settings-panel { width: 95%; max-width: none; height: 80vh; height: 80dvh; max-height: calc(100% - 2rem); border-radius: 15px; }
+  .settings-panel { width: 95%; max-width: none; height: 80vh; height: 80dvh; max-height: calc(100% - 2rem); max-height: calc(100dvh - 1rem); border-radius: 15px; }
 }
 .settings-header { display: flex; justify-content: space-between; align-items: center; padding: 1.2rem 1.5rem; border-bottom: 1px solid rgba(255, 255, 255, 0.1); flex-shrink: 0; }
 .settings-header h3 { color: white; margin: 0; font-size: 1.1rem; }

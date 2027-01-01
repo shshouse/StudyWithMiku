@@ -38,3 +38,8 @@ test('removeCustomPlaylist clears imported playlist caches and setBitrate return
   assert.equal(typeof bitratePromise?.then, 'function')
   assert.equal(await bitratePromise, true)
 })
+
+test('bilibili platform is hidden from selectable PLATFORMS while netease, tencent, and spotify remain available', () => {
+  const music = useMusic()
+  assert.deepEqual(music.PLATFORMS.map(p => p.value), ['netease', 'tencent', 'spotify'])
+})

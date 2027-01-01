@@ -15,11 +15,11 @@ const bitrate = ref(localStorage.getItem('music_bitrate') || DEFAULT_BITRATE)
 let loadRequestId = 0
 let activeLoadController = null
 
+// Cloudflare 机房出口被 B 站网关拦截返回 412，国内中转就绪前暂隐藏 B 站收藏夹入口
 const PLATFORMS = [
   { value: 'netease', label: '网易云' },
   { value: 'tencent', label: 'QQ音乐' },
   { value: 'spotify', label: 'Spotify' },
-  { value: 'bilibili', label: 'B站收藏夹' },
 ]
 
 const CUSTOM_KEY = 'custom_playlists'

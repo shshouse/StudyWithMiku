@@ -1,5 +1,5 @@
 <template>
-  <div class="app-container" @mousemove="onMouseMove" @mouseleave="onMouseLeave">
+  <div class="app-container" @mousemove="onMouseMove" @mouseleave="onMouseLeave" @touchstart.passive="onContainerTouchStart">
     <video
       v-for="(slot, i) in videoSlots"
       :key="i"
@@ -92,13 +92,25 @@ const toggleFullscreen = async () => {
 }
 const showControls = ref(true)
 const inactivityTimer = ref(null)
+let touchPinnedPlayer = false
+let usedTouchInput = false
+
+const isAPlayerListVisible = () => {
+  const ap = aplayer.value
+  return Boolean(
+    ap?.container
+    && !ap.container.classList.contains('aplayer-narrow')
+    && ap?.template?.list
+    && !ap.template.list.classList.contains('aplayer-list-hide')
+  )
+}
 
 const startHideTimer = () => {
   if (inactivityTimer.value) {
     clearTimeout(inactivityTimer.value)
   }
   inactivityTimer.value = setTimeout(() => {
-    if (!isHoveringUI.value) {
+    if (!isHoveringUI.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
       showControls.value = false
       document.body.style.cursor = 'none'
     }
@@ -112,7 +124,7 @@ const onMouseMove = () => {
 }
 
 const onMouseLeave = () => {
-  if (!isHoveringUI.value) {
+  if (!isHoveringUI.value && !(touchPinnedPlayer && isAPlayerListVisible())) {
     showControls.value = false
     document.body.style.cursor = 'none'
   }
@@ -131,6 +143,8 @@ const onUIMouseLeave = () => {
 }
 
 const onUITouchStart = () => {
+  usedTouchInput = true
+  showControls.value = true
   isHoveringUI.value = true
   if (inactivityTimer.value) {
     clearTimeout(inactivityTimer.value)
@@ -139,6 +153,51 @@ const onUITouchStart = () => {
 
 const onUITouchEnd = () => {
   isHoveringUI.value = false
+  startHideTimer()
+}
+
+const onPlayerTouchStart = () => {
+  usedTouchInput = true
+  touchPinnedPlayer = true
+  showControls.value = true
+  isHoveringUI.value = true
+  if (inactivityTimer.value) {
+    clearTimeout(inactivityTimer.value)
+  }
+}
+
+const onPlayerTouchActivity = () => {
+  showControls.value = true
+  if (inactivityTimer.value) {
+    clearTimeout(inactivityTimer.value)
+  }
+}
+
+const onPlayerTouchEnd = () => {
+  isHoveringUI.value = false
+  startHideTimer()
+}
+
+const onContainerTouchStart = (e) => {
+  usedTouchInput = true
+  showControls.value = true
+  document.body.style.cursor = 'default'
+  const playerEl = document.getElementById('aplayer')
+  const hitPlayer = Boolean(
+    playerEl && (e?.composedPath?.().includes(playerEl) || (e?.target && playerEl.contains(e.target)))
+  )
+  if (hitPlayer) {
+    touchPinnedPlayer = true
+    if (inactivityTimer.value) clearTimeout(inactivityTimer.value)
+    return
+  }
+  touchPinnedPlayer = false
+  const hitInteractiveUI = Boolean(
+    e?.target?.closest?.('.countdown-clock, .settings-overlay, .floating-chat, .floating-todo, .switch-video-btn, .fullscreen-btn')
+  )
+  if (!hitInteractiveUI) {
+    isHoveringUI.value = false
+  }
   startHideTimer()
 }
 
@@ -307,6 +366,16 @@ const handleMediaSessionVisibilityChange = () => {
   if (document.visibilityState === 'visible') syncMediaSession(true)
 }
 
+let videoPreloadTriggered = false
+const triggerBackgroundVideoPreload = () => {
+  if (videoPreloadTriggered) return
+  videoPreloadTriggered = true
+  if (typeof navigator !== 'undefined' && navigator.connection?.saveData) return
+  preloadVideos(videos.filter(u => u !== videoSlots.value[activeSlot.value].src)).catch((error) => {
+    console.error('视频预加载失败:', error)
+  })
+}
+
 const onVideoLoaded = (slotIndex) => {
   const slot = videoSlots.value[slotIndex]
   slot.ready = true
@@ -318,6 +387,7 @@ const onVideoLoaded = (slotIndex) => {
     }
     return
   }
+  triggerBackgroundVideoPreload()
   if (videoStalledTimer) { clearTimeout(videoStalledTimer); videoStalledTimer = null }
   const video = videoEls[slotIndex]
   if (video) {
@@ -360,8 +430,9 @@ watch(showControls, (newValue) => {
         playerElement.classList.remove('lrc-only')
         playerElement.style.pointerEvents = 'auto'
       } else {
-        if (isMobile) {
-          try { aplayer.value.list.hide() } catch (e) {}
+        if (isMobile || usedTouchInput) {
+          // 切回 mini 窄模式即可收起歌单防误触，避免调用 list.hide() 改写用户持久化的 listFolded 偏好
+          try { aplayer.value.setMode?.('mini') } catch (e) {}
         }
         playerElement.classList.add('lrc-only')
         playerElement.style.pointerEvents = 'none'
@@ -370,14 +441,42 @@ watch(showControls, (newValue) => {
   }
 })
 
-onMounted(() => {
-  const preloadAllVideos = async () => {
-    try {
-      await preloadVideos(videos.filter(u => u !== videoSlots.value[0].src))
-    } catch (error) {
-      console.error('视频预加载失败:', error)
-    }
+const isEditableElement = (el) => Boolean(
+  el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable)
+)
+
+// iOS Safari 与部分移动端 WebView 在软键盘弹出时会强制上滚根视口，收起后不会自行归零，导致底部露出黑色背景
+const resetViewportScroll = () => {
+  if (typeof window !== 'undefined' && (window.scrollX || window.scrollY)) {
+    window.scrollTo(0, 0)
   }
+  if (typeof document !== 'undefined') {
+    if (document.documentElement?.scrollTop) document.documentElement.scrollTop = 0
+    if (document.body?.scrollTop) document.body.scrollTop = 0
+  }
+}
+
+let blurResetTimer = null
+const handleViewportFocusOut = (e) => {
+  if (e?.target && !isEditableElement(e.target)) return
+  if (blurResetTimer) clearTimeout(blurResetTimer)
+  blurResetTimer = setTimeout(() => {
+    blurResetTimer = null
+    if (typeof document !== 'undefined' && !isEditableElement(document.activeElement)) {
+      resetViewportScroll()
+    }
+  }, 60)
+}
+
+const handleVisualViewportResize = () => {
+  if (typeof document !== 'undefined' && !isEditableElement(document.activeElement)) {
+    resetViewportScroll()
+  }
+}
+
+let cleanupMediaKeys = null
+
+onMounted(() => {
   let APlayerCtor = null
   const loadAPlayer = async () => {
     try {
@@ -448,6 +547,7 @@ onMounted(() => {
     aplayer.value.on('listhide', () => {
       currentSettings.listFolded = true
       saveAPlayerSettings(currentSettings)
+      if (touchPinnedPlayer && !isHoveringUI.value) startHideTimer()
     })
     const saveModesAfterTick = () => {
       setTimeout(() => {
@@ -474,8 +574,18 @@ onMounted(() => {
       playerElement.style.pointerEvents = 'auto'
       playerElement.addEventListener('mouseenter', onUIMouseEnter)
       playerElement.addEventListener('mouseleave', onUIMouseLeave)
-      playerElement.addEventListener('touchstart', onUITouchStart)
-      playerElement.addEventListener('touchend', onUITouchEnd)
+      playerElement.addEventListener('touchstart', onPlayerTouchStart, { passive: true })
+      playerElement.addEventListener('touchmove', onPlayerTouchActivity, { passive: true })
+      playerElement.addEventListener('touchend', onPlayerTouchEnd)
+      playerElement.addEventListener('touchcancel', onPlayerTouchEnd)
+      const listScrollEl = playerElement.querySelector('.aplayer-list ol') || playerElement.querySelector('.aplayer-list')
+      if (listScrollEl) listScrollEl.addEventListener('scroll', onPlayerTouchActivity, { passive: true })
+      const miniSwitcherBtn = playerElement.querySelector('.aplayer-miniswitcher')
+      if (miniSwitcherBtn) {
+        miniSwitcherBtn.addEventListener('click', () => {
+          if (touchPinnedPlayer && !isAPlayerListVisible() && !isHoveringUI.value) startHideTimer()
+        })
+      }
 
       const loopBtn = playerElement.querySelector('.aplayer-icon-loop')
       const orderBtn = playerElement.querySelector('.aplayer-icon-order')
@@ -536,6 +646,7 @@ onMounted(() => {
       }
     }
     window.addEventListener('keydown', handleMediaKeys)
+    cleanupMediaKeys = () => window.removeEventListener('keydown', handleMediaKeys)
     
     if ('mediaSession' in navigator) {
       navigator.mediaSession.setActionHandler('nexttrack', () => {
@@ -557,11 +668,23 @@ onMounted(() => {
     }
   }
   document.addEventListener('visibilitychange', handleMediaSessionVisibilityChange)
-  preloadAllVideos()
+  window.addEventListener('focusout', handleViewportFocusOut)
+  window.visualViewport?.addEventListener('resize', handleVisualViewportResize)
   loadAPlayer()
 })
 
 onUnmounted(() => {
+  if (blurResetTimer) {
+    clearTimeout(blurResetTimer)
+    blurResetTimer = null
+  }
+  if (inactivityTimer.value) {
+    clearTimeout(inactivityTimer.value)
+    inactivityTimer.value = null
+  }
+  cleanupMediaKeys?.()
+  window.removeEventListener('focusout', handleViewportFocusOut)
+  window.visualViewport?.removeEventListener('resize', handleVisualViewportResize)
   document.removeEventListener('visibilitychange', handleMediaSessionVisibilityChange)
   if (aplayer.value) {
     cleanupCrossfade(aplayer.value)
@@ -572,9 +695,11 @@ onUnmounted(() => {
 
 <style scoped>
 .app-container {
-  position: relative;
-  width: 100vw;
-  height: 100vh;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  height: 100lvh;
   overflow: hidden;
 }
 .fade-enter-active,
@@ -588,11 +713,12 @@ onUnmounted(() => {
 }
 
 .video-background {
-  position: absolute;
+  position: fixed;
   top: 0;
   left: 0;
   width: 100%;
   height: 100%;
+  height: 100lvh;
   object-fit: cover;
   z-index: 1;
   opacity: 0;

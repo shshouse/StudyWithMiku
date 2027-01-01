@@ -64,8 +64,23 @@ function fixture({ loggedIn = false, owner = '', fetchFails = false, tokenChange
     '../composables/useOnlineCount.js': { useOnlineCount: () => ({ messages: vue.ref([]) }) },
     '../composables/useGeoLocation.js': { useGeoLocation: () => ({ location: vue.ref(''), detect() {} }) },
     '../composables/useUserProfiles.js': { useUserProfiles: () => ({ profiles: {}, ensureProfiles() {} }) },
-    '../composables/useMusic.js': { useMusic: () => ({ playlistId: vue.ref('1'), platform: vue.ref('netease'), bitrate: vue.ref('320'), customPlaylists: vue.ref([]), songs: vue.ref([]), isImportPlatform: () => false }) },
-    '../utils/playlistId.js': { extractPlaylistId: value => ({ id: value, platform: '' }) },
+    '../composables/useMusic.js': {
+      useMusic: () => ({
+        playlistId: vue.ref('1'),
+        platform: vue.ref('netease'),
+        bitrate: vue.ref('320'),
+        customPlaylists: vue.ref([]),
+        songs: vue.ref([]),
+        PLATFORMS: [{ value: 'netease', label: '网易云' }, { value: 'tencent', label: 'QQ音乐' }, { value: 'spotify', label: 'Spotify' }],
+        applyCustomPlaylist: async () => { calls.applyPlaylist = (calls.applyPlaylist || 0) + 1; return true },
+        isImportPlatform: p => p === 'spotify' || p === 'bilibili',
+      }),
+    },
+    '../utils/playlistId.js': {
+      extractPlaylistId: value => String(value).includes('bilibili')
+        ? { id: '61378671', platform: 'bilibili', raw: value }
+        : { id: value, platform: '', raw: value },
+    },
     '../utils/aplayerReset.js': { replaceAPlayerSongs() {} },
     '../composables/useStudySync.js': {
       useStudySync: () => ({
@@ -434,4 +449,14 @@ test('concurrent loadAccountData for the same user deduplicates and failed offli
     assert.equal(guest.values.get('study_user_stash_v1:B') ?? null, null)
     assert.equal(guest.state.studyStats.totalStudyTime, 150)
   } finally { console.error = origError; guest.scope.stop() }
+})
+
+test('pasting a Bilibili favlist URL shows temporary unavailable toast without invoking playlist import', async () => {
+  const f = fixture()
+  try {
+    f.state.inputPlaylistId.value = 'https://www.bilibili.com/medialist/detail/ml61378671'
+    await f.state.applyPlaylist()
+    assert.equal(f.calls.applyPlaylist || 0, 0)
+    assert.equal(f.state.syncToastText.value, 'B站收藏夹导入暂不可用')
+  } finally { f.scope.stop() }
 })
