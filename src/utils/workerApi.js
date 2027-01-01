@@ -20,7 +20,7 @@ export class WorkerHttpError extends Error {
   }
 }
 
-export const fetchJsonWithTimeout = async (url, { timeoutMs = 10000, signal, cache, fetchImpl = fetch } = {}) => {
+export const fetchJsonWithTimeout = async (url, { timeoutMs = 10000, signal, cache, headers, fetchImpl = fetch } = {}) => {
   if (signal?.aborted) {
     const err = new Error('Aborted')
     err.name = 'AbortError'
@@ -40,6 +40,7 @@ export const fetchJsonWithTimeout = async (url, { timeoutMs = 10000, signal, cac
   try {
     const response = await fetchImpl(url, {
       signal: controller.signal,
+      ...(headers ? { headers } : {}),
       ...(cache ? { cache } : {}),
     })
     if (!response.ok) {

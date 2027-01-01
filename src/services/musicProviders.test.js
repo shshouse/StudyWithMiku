@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { MUSIC_PROVIDERS, cleanLyrics, createMusicClient, mediaUrls, normalizeSong, providerUrl, resolveAudioUrl } from './musicProviders.js'
-import { getCoverApi } from './meting.js'
+import { fetchPlaylist, getCoverApi } from './meting.js'
 
 const response = data => ({ ok: true, text: async () => typeof data === 'string' ? data : JSON.stringify(data) })
 
@@ -174,6 +174,26 @@ test('Tencent identity prefers mid and album art uses its own ID', () => {
   assert.match(getCoverApi(), /^https:\/\/api\.qijieya\.cn\/meting\//)
   assert.match(providerUrl('yezau', 'detail', 'netease', '123'), /ids=123/)
   assert.equal(cleanLyrics('<b>bad</b>\n[00:03.00]ok'), '[00:03.00]ok')
+})
+
+test('playlist adapter forwards the caller signal and stops before visiting any backup', async t => {
+  const controller = new AbortController()
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    controller.abort()
+    assert.equal(signal.aborted, true)
+    return response([{ id: 1, name: 'obsolete' }])
+  })
+  assert.deepEqual(await fetchPlaylist('netease', '12345', '320', { signal: controller.signal }), [])
+  assert.equal(fetch.mock.callCount(), 1)
+})
+
+test('failed QQ playlist metadata does not switch the selected audio or lyric provider', async () => {
+  const { client, calls } = mockResponses([], [{ name: 'test', mid: 'qq123', url: 'https://ignored.invalid/old' }], '[00:00]fixture')
+  const [song] = await client.fetchPlaylist('tencent', '12345', '320')
+  assert.equal(song.sourceId, 'qq123')
+  assert.equal(new URL(song.url).hostname, 'api.qijieya.cn')
+  assert.equal(await client.fetchLyrics(song.source, song.sourceId), '[00:00]fixture')
+  assert.deepEqual(calls, ['api.qijieya.cn', 'api.moeyao.cn', 'api.qijieya.cn'])
 })
 
 test('playlist requests do not depend on AbortSignal.timeout', async () => {

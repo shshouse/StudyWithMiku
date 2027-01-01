@@ -245,6 +245,20 @@ test('stalled resolution ignores old readyState, aborts, and cannot overwrite th
   assert.equal(attempts[1].aborted, true)
 })
 
+test('a browser autoplay restriction pauses the UI without consuming another provider', async () => {
+  const player = makePlayer()
+  player.paused = false
+  player.setUIPaused = () => { player.paused = true }
+  player.audio.play = () => Promise.reject(new DOMException('gesture required', 'NotAllowedError'))
+  const cleanup = installMusicPlayback(player)
+  try {
+    player.setAudio(song)
+    await Promise.resolve()
+    assert.equal(player.paused, true)
+    assert.deepEqual(player.audio.writes, [song.url])
+  } finally { cleanup() }
+})
+
 test('a rejected play promise leaves failover to the media error event, not a second retry', async () => {
   const player = makePlayer()
   player.paused = false

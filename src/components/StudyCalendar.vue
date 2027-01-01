@@ -136,8 +136,8 @@ import { useCountdown, getCountdownDays } from '../composables/useCountdown.js'
 import { useStudyAuth } from '../composables/useStudyAuth.js'
 import { SITE_SNAPSHOT } from '../data/siteSnapshot.js'
 import { getStickerId, getStickerUrl } from '../data/stickers.js'
+import { fetchJsonWithTimeout } from '../utils/workerApi.js'
 import { buildYearlyReport, defaultRange, toDateKey, renderReportImage, downloadCanvas } from '../services/reportImage.js'
-import { fetchWithTimeout } from '../utils/fetchTimeout.js'
 
 const props = defineProps({
   stats: { type: Object, default: () => ({}) },
@@ -160,11 +160,10 @@ const fetchChatStats = async (authToken) => {
   if (!WORKER_API || !authToken) return null
 
   try {
-    const response = await fetchWithTimeout(`${WORKER_API}/me/stats`, {
+    const data = await fetchJsonWithTimeout(`${WORKER_API}/me/stats`, {
       headers: { Authorization: `Bearer ${authToken}` },
-    }, 8000)
-    if (!response.ok) return null
-    const data = await response.json()
+      timeoutMs: 8000,
+    })
     if (!data || typeof data.messages !== 'number') return null
 
     return {

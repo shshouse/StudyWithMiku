@@ -1,4 +1,4 @@
-import { fetchWithTimeout } from '../utils/fetchTimeout.js'
+import { fetchJsonWithTimeout } from '../utils/workerApi.js'
 
 export const quotesList = [
   // { text: '', source: '' },
@@ -77,9 +77,7 @@ export const getRandomQuote = () => {
 const HITOKOTO_API = 'https://v1.hitokoto.cn/?c=a&c=d&c=i&c=k'
 export const getRandomHitokotoFromApi = async () => {
   try {
-    const response = await fetchWithTimeout(HITOKOTO_API, {}, 5000)
-    if (!response.ok) return null
-    const data = await response.json()
+    const data = await fetchJsonWithTimeout(HITOKOTO_API, { timeoutMs: 5000 })
     if (!data.hitokoto) return null
     const source = [data.from_who, data.from && `《${data.from}》`].filter(Boolean).join(' ')
     return { text: data.hitokoto, source }

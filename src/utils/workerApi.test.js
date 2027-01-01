@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { resolveWorkerApiBase, fetchJsonWithTimeout } from './workerApi.js'
+import { getRandomHitokotoFromApi } from '../data/quotes.js'
 
 test('resolveWorkerApiBase prefers VITE_WORKER_API_URL and falls back to VITE_WS_URL root', () => {
   assert.equal(
@@ -42,6 +43,22 @@ test('fetchJsonWithTimeout works without AbortSignal.timeout and keeps timeout a
   } finally {
     AbortSignal.timeout = savedTimeout
   }
+})
+
+test('older WebViews can load quotes and forward headers for report requests', async t => {
+  const savedTimeout = AbortSignal.timeout
+  t.after(() => { AbortSignal.timeout = savedTimeout })
+  delete AbortSignal.timeout
+  const fetch = t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, json: async () => ({ hitokoto: 'test', from_who: 'author' }),
+  }))
+  assert.deepEqual(await getRandomHitokotoFromApi(), { text: 'test', source: 'author' })
+  const headers = { Authorization: 'Bearer test' }
+  await fetchJsonWithTimeout('https://worker.example/me/stats', { headers })
+  const [quote, report] = fetch.mock.calls
+  assert.equal(quote.arguments[1].headers, undefined)
+  assert.deepEqual(report.arguments[1].headers, headers)
+  assert.ok(report.arguments[1].signal instanceof AbortSignal)
 })
 
 test('fetchJsonWithTimeout forwards external AbortSignal cancellation immediately', async () => {
