@@ -1,8 +1,5 @@
 import { computed, ref } from 'vue'
 
-// 发出前先写入本地队列，收到服务端确认后才移除。刷新、断线、重连都不会丢。
-// 每条消息带一个本地生成的 clientId，服务端用它去重，重复补发不会产生两条。
-
 const STORAGE_KEY = 'chat_outbox_v1'
 const ACK_TIMEOUT_MS = 10000
 const MAX_ATTEMPTS = 3
@@ -76,6 +73,7 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
       location: entry.location,
       error: message,
     }]
+    scheduleFlush(SEND_PACE_MS)
   }
 
   const dismissFailed = (clientId) => {
@@ -139,11 +137,14 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
 
   const confirm = (clientId) => {
     if (!clientId) return null
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
-    const entry = entries.value.find(item => item.clientId === clientId)
+    const entry = findEntry(clientId) || failedDrafts.value.find(item => item.clientId === clientId)
     if (!entry) return null
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
     entries.value = entries.value.filter(item => item.clientId !== clientId)
+    failedDrafts.value = failedDrafts.value.filter(item => item.clientId !== clientId)
     persist()
     scheduleFlush(SEND_PACE_MS)
     return entry
@@ -154,8 +155,10 @@ export function useChatOutbox({ currentUserId, canSend, canRetry = () => true, s
     const entry = findEntry(clientId)
     if (!entry) return false
 
-    clearAckTimer()
-    if (inFlightId.value === clientId) inFlightId.value = ''
+    if (inFlightId.value === clientId) {
+      clearAckTimer()
+      inFlightId.value = ''
+    }
 
     if (code === 'rate_limited') {
       scheduleFlush(SEND_PACE_MS)

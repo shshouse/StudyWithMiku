@@ -1,55 +1,45 @@
 import { ref } from 'vue'
-import { CN_REGIONS, CN_REGION_CODES, COUNTRIES, LOCATION_WHITELIST } from '../data/locations.js'
+import { CN_PROVINCES, CN_REGIONS, CN_REGION_CODES, COUNTRIES, COUNTRY_ALIASES, LOCATION_WHITELIST } from '../data/locations.js'
 
 const CACHE_KEY = 'study_geo'
 const CACHE_TTL = 30 * 60 * 1000
+const NON_GEO_LABELS = new Set(['局域网', '共享地址', '保留地址', '本机地址'])
 const location = ref('')
 
-const normalizeCnRegion = (rn) => {
-  const r = rn.trim()
+const lookupCnCode = (raw) => {
+  if (!raw) return null
+  const code = String(raw).trim().toUpperCase().replace(/^CN-/, '')
+  return CN_REGION_CODES[code] || null
+}
+
+const normalizeCnRegion = (rn, regionCode = '') => {
+  const byCode = lookupCnCode(regionCode)
+  if (byCode) return byCode
+  if (!rn) return null
+  const r = String(rn).trim()
+  if (!r) return null
   if (/[\u4e00-\u9fa5]/.test(r)) {
     const s = r
       .replace(/(壮族|回族|维吾尔)?自治区$/, '')
       .replace(/特别行政区$/, '')
       .replace(/省$|市$|自治区$|地区$/g, '')
-    return (s || r)
+    if (s === '香港' || s === '澳门' || s === '台湾') return `中国${s}`
+    return CN_PROVINCES.has(s) ? s : null
   }
   if (CN_REGIONS[r]) return CN_REGIONS[r]
-  const code = r.toUpperCase()
-  if (CN_REGION_CODES[code]) return CN_REGION_CODES[code]
-  const stripped = r.replace(/\s*(Sheng|Province|Autonomous Region|Prefecture|Municipality)$/i, '').trim()
+  const codeMatch = lookupCnCode(r)
+  if (codeMatch) return codeMatch
+  const stripped = r.replace(/\s*(Sheng|Province|Autonomous Region|Prefecture|Municipality|Zizhiqu|Shi|SAR)$/i, '').trim()
   if (CN_REGIONS[stripped]) return CN_REGIONS[stripped]
-  const upper = stripped.toUpperCase()
-  if (CN_REGION_CODES[upper]) return CN_REGION_CODES[upper]
-  return null
+  return lookupCnCode(stripped)
 }
 
-const resolveLocation = (countryCode, regionName, countryName) => {
+const resolveLocation = (countryCode, regionName, regionCode = '') => {
   if (!countryCode) return null
   const cc = String(countryCode).toUpperCase()
-  if (cc === 'HK' || cc === 'MO') {
-    if (regionName) {
-      const normalized = normalizeCnRegion(String(regionName))
-      if (normalized) return normalized
-    }
-    return COUNTRIES[cc] || countryName || cc
-  }
-  if (cc === 'TW') {
-    if (regionName) {
-      const normalized = normalizeCnRegion(String(regionName))
-      if (normalized) return normalized
-    }
-    return '中国台湾'
-  }
-
-  if (cc === 'CN') {
-    if (regionName) {
-      const normalized = normalizeCnRegion(String(regionName))
-      if (normalized) return normalized
-    }
-    return '中国'
-  }
-  return COUNTRIES[cc] || countryName || countryCode || null
+  if (cc === 'HK' || cc === 'MO' || cc === 'TW') return COUNTRIES[cc]
+  if (cc === 'CN') return normalizeCnRegion(regionName, regionCode) || '中国'
+  return COUNTRIES[cc] || null
 }
 
 const GEO_TIMEOUT_MS = 4000
@@ -73,18 +63,22 @@ const API_LIST = [
       const d = await fetchJson('https://myip.ipip.net/json')
       if (d?.ret !== 'ok' || !Array.isArray(d.data?.location)) return null
       const [country, region] = d.data.location
-      // 不在共享表里的写法继续走回退接口，由国家码统一映射，避免被 worker 判为非法位置
-      if (country !== '中国') return LOCATION_WHITELIST.has(country) ? country : null
-      if (['香港', '澳门', '台湾'].includes(region)) return `中国${region}`
-      return region ? resolveLocation('CN', region, country) : '中国'
+      if (!country || NON_GEO_LABELS.has(country)) return null
+      if (country !== '中国') {
+        const mapped = COUNTRY_ALIASES[country] || country
+        // 不在共享表里的写法继续走回退接口，由国家码统一映射，避免被 worker 判为非法位置
+        return LOCATION_WHITELIST.has(mapped) ? mapped : null
+      }
+      return normalizeCnRegion(region) || '中国'
     },
   },
   {
     name: 'ipwho',
     resolve: async () => {
-      const d = await fetchJson('https://ipwho.is/?lang=zh-CN')
+      // 不传 lang=zh-CN：GeoNames 中文译名对港澳台和少数民族地区不统一，直接使用 ISO 码与英文名映射
+      const d = await fetchJson('https://ipwho.is/')
       if (!d?.success) return null
-      return resolveLocation(d.country_code, d.region, d.country)
+      return resolveLocation(d.country_code, d.region, d.region_code)
     },
   },
 ]
@@ -94,7 +88,7 @@ const detectLocation = async () => {
     const raw = sessionStorage.getItem(CACHE_KEY)
     if (raw) {
       const c = JSON.parse(raw)
-      if (Date.now() - c.ts < CACHE_TTL) {
+      if (Date.now() - c.ts < CACHE_TTL && LOCATION_WHITELIST.has(c.v)) {
         location.value = c.v
         return c.v
       }
@@ -106,12 +100,13 @@ const detectLocation = async () => {
   for (const api of API_LIST) {
     try {
       const result = await api.resolve()
-      if (result && result !== '中国') {
+      if (!result || !LOCATION_WHITELIST.has(result)) continue
+      if (result !== '中国') {
         location.value = result
         try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ v: result, ts: Date.now() })) } catch {}
         return result
       }
-      if (result === '中国' && !fallback) fallback = '中国'
+      if (!fallback) fallback = '中国'
     } catch (error) {
       console.warn('地理位置解析失败', api.name, error)
     }

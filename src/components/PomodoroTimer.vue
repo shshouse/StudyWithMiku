@@ -227,6 +227,7 @@
                   <input type="text" v-model="inputPlaylistId" placeholder="歌单ID 或分享链接" class="playlist-id-input" @keyup.enter="applyPlaylist"/>
                   <button class="action-btn apply-btn" :disabled="musicLoading" @click="applyPlaylist">{{ musicLoading ? '获取中…' : '获取' }}</button>
                 </div>
+                <div v-if="importProgress" class="import-progress">匹配中 {{ importProgress.done }}/{{ importProgress.total }}</div>
                 <div class="playlist-actions">
                   <button class="action-btn song-send-btn" @click="shareCurrentSong" :disabled="!isAuthenticated" title="分享当前正在播放的歌曲到聊天室">分享当前歌曲</button>
                   <button class="action-btn reset-playlist-btn" @click="resetPlaylist">默认歌单</button>
@@ -244,6 +245,7 @@
                         </span>
                         <span class="recommend-id-text">ID: {{ item.playlistId }}</span>
                       </button>
+                      <button v-if="isImportPlatform(item.platform)" class="rematch-btn" :disabled="musicLoading" @click.stop="rematchCustomItem(item)">重新匹配</button>
                       <button class="remove-btn" :class="{ confirming: confirmingKey === keyOf(item) }" @click.stop="removeCustomItem(item)">{{ confirmingKey === keyOf(item) ? '确认删除' : '删除' }}</button>
                     </div>
                   </div>
@@ -296,7 +298,7 @@
                     <p class="user-profile-hint">修改后需要一定时间才显示</p>
                     <div class="sync-actions">
                       <button class="action-btn sync-btn" @click="manualSync" :disabled="syncStatus === 'syncing'">数据同步</button>
-                      <button class="action-btn logout-btn" @click="logout">退出登录</button>
+                      <button class="action-btn logout-btn" @click="handleLogout">退出登录</button>
                     </div>
                   </template>
                 </div>
@@ -509,6 +511,10 @@
   import { useCalendar } from '../composables/useCalendar.js'
   import { useUserProfiles } from '../composables/useUserProfiles.js'
 import { extractPlaylistId } from '../utils/playlistId.js'
+import { replaceAPlayerSongs } from '../utils/aplayerReset.js'
+import { createStudyWorkspace } from '../composables/useStudyWorkspace.js'
+import { formatLocalDate, normalizeStudyDate } from '../utils/date.js'
+import { isRecord, readStoredString, writeStoredString, readStoredJson, writeStoredJson } from '../utils/storage.js'
 
 const UPDATE_READ_KEY = 'last_read_update'
 const PLAYLIST_READ_KEY = 'last_read_playlist'
@@ -540,14 +546,17 @@ const props = defineProps({
   }
 })
 
-const { token, username, userId, tokenUserChanged, sessionExpired, isLoggedIn, login, logout, clearTokenUserChanged, clearSessionExpired, isTokenExpired } = useStudyAuth()
+const studyAuth = useStudyAuth()
+const { token, username, userId, sessionExpired, isLoggedIn, login, clearSessionExpired } = studyAuth
 const { onlineCount, adminOnline, isConnected, isAuthenticated, messages, chatError, hasMoreHistory, isLoadingHistory, pendingMessages, failedDrafts, dismissFailed, sendChatMessage, loadMoreMessages } = useOnlineCount(import.meta.env.VITE_WS_URL, { username, token, userId })
 const { location: geoLocation, detect: detectGeo } = useGeoLocation()
 const { profiles: userProfiles, ensureProfiles } = useUserProfiles()
-const { playlistId, platform, bitrate, loading: musicLoading, applyCustomPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
-const { syncStatus, lastSyncTime, fetchRemoteData, syncOnLogin, pushCalendar, fetchCalendar, pushAll } = useStudySync({
+const { playlistId, platform, bitrate, loading: musicLoading, importProgress, lastImportStats, applyCustomPlaylist, refreshImportedPlaylist, resetToLocal, songs, customPlaylists, addCustomPlaylist, removeCustomPlaylist, isImportPlatform, DEFAULT_PLAYLIST_ID, PLATFORMS, BITRATE_OPTIONS, setBitrate } = useMusic()
+const studySync = useStudySync({
   onDataMerged: (data) => applyRemoteData(data),
+  onCalendarMerged: (data) => setCalendarData(data),
 })
+const { syncStatus, lastSyncTime } = studySync
 const { countdowns, addCountdown, deleteCountdown, setCountdowns } = useCountdown()
 const { crossfadeEnabled, toggleCrossfade, fadeMusicOut, fadeMusicIn, duckMusicForNotification } = useCrossfade()
 const { recordStudyTime: calendarRecordStudy, recordPomodoro: calendarRecordPomodoro, getCalendarData, setCalendarData } = useCalendar()
@@ -636,28 +645,50 @@ const reLogin = () => {
   login()
 }
 
-let pushTimeout = null
-const withCountdownsSettings = () => ({ ...getPomodoroSettings(), countdowns: countdowns.value })
-const triggerSync = () => {
-  if (!isLoggedIn.value) return
-  if (isLocalStudyOwnerMismatch()) return
-  if (pushTimeout) clearTimeout(pushTimeout)
-  pushTimeout = setTimeout(() => {
-    pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
-  }, 2000)
+let applyingRemote = false
+const withCountdownsSettings = () => {
+  const { notificationVolume: _ignored, ...synced } = getPomodoroSettings()
+  return { ...synced, countdowns: countdowns.value }
 }
 
-const manualSync = async () => {
-  if (!isLoggedIn.value) return
-  if (isLocalStudyOwnerMismatch()) return
-  await pushAll(studyStats, todos.value, withCountdownsSettings(), getCalendarData())
-}
+const {
+  accountDataReady,
+  getCurrentStudyUserId,
+  markLocalStudyOwner,
+  markOwnerIfReady,
+  triggerSync,
+  manualSync,
+  loadAccountData,
+  handleLogout,
+  dispose: disposeWorkspace,
+} = createStudyWorkspace({
+  auth: studyAuth,
+  sync: studySync,
+  getTokenUserId,
+  getSnapshot: () => ({
+    stats: { ...studyStats },
+    todos: todos.value,
+    settings: withCountdownsSettings(),
+    calendar: getCalendarData(),
+  }),
+  applyData: (data, options) => applyRemoteData(data, options),
+  applyCalendar: (cal, options) => setCalendarData(cal, options),
+  clearWorkspaceState: ({ persist = true } = {}) => {
+    resetLocalStudyData({ persist })
+    resetPomodoroSettings({ persist })
+    setCalendarData({ dailyLog: {}, plans: {} }, { persist })
+  },
+  pauseActiveTimer: () => { if (isRunning.value) pauseTimer() },
+  onAutoMerged: () => triggerSyncToast(),
+  isApplyingRemote: () => applyingRemote,
+})
 
-const applyRemoteData = (remote) => {
+const applyRemoteData = (remote, { markOwner = true } = {}) => {
   if (!remote) return
-  if (remote.stats) { Object.assign(studyStats, remote.stats); saveStats(false) }
-  if (remote.todos) { todos.value = remote.todos; saveTodos(false) }
-  if (remote.settings) {
+  applyingRemote = true
+  if (isRecord(remote.stats)) { Object.assign(studyStats, createDefaultStats(), remote.stats); rollStudyDay(); saveStats(false, { markOwner: false }) }
+  if (Array.isArray(remote.todos)) { todos.value = remote.todos; saveTodos(false, { markOwner: false }) }
+  if (isRecord(remote.settings)) {
     const defaults = getDefaultPomodoroSettings()
     const settings = { ...defaults, ...remote.settings }
     savePomodoroSettings(settings.focusDuration, settings.breakDuration, settings.pauseMusicDuringBreak, settings.hidePomodoroOnIdle, settings.showHitokoto)
@@ -666,17 +697,25 @@ const applyRemoteData = (remote) => {
     pauseMusicDuringBreak.value = settings.pauseMusicDuringBreak
     hidePomodoroOnIdle.value = settings.hidePomodoroOnIdle
     showHitokoto.value = settings.showHitokoto
-    timerMode.value = settings.timerMode || 'pomodoro'
+    const nextMode = settings.timerMode || 'pomodoro'
+    if (isRunning.value && timerMode.value !== nextMode) pauseTimer()
+    timerMode.value = nextMode
     pomodoroCount.value = clampPomodoroCount(settings.pomodoroCount)
     countdownDuration.value = settings.countdownDuration || 10
-    if (Array.isArray(settings.countdowns)) setCountdowns(settings.countdowns)
-    timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : minToSec(focusDuration.value)
+    setCountdowns(Array.isArray(settings.countdowns) ? settings.countdowns : [])
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+    if (!isRunning.value) timeLeft.value = timerMode.value === 'countdown' ? minToSec(countdownDuration.value) : getPhaseDuration(currentStatus.value)
   }
-  markLocalStudyOwner()
+  if (markOwner) markLocalStudyOwner()
+  nextTick(() => { applyingRemote = false })
 }
-const resetPomodoroSettings = () => {
+const resetPomodoroSettings = ({ persist = true } = {}) => {
+  const prevApplying = applyingRemote
+  applyingRemote = true
   const defaults = getDefaultPomodoroSettings()
-  savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  if (persist) {
+    savePomodoroSettings(defaults.focusDuration, defaults.breakDuration, defaults.pauseMusicDuringBreak, defaults.hidePomodoroOnIdle, defaults.showHitokoto)
+  }
   focusDuration.value = defaults.focusDuration
   breakDuration.value = defaults.breakDuration
   pauseMusicDuringBreak.value = defaults.pauseMusicDuringBreak
@@ -684,31 +723,30 @@ const resetPomodoroSettings = () => {
   showHitokoto.value = defaults.showHitokoto
   timerMode.value = defaults.timerMode
   pomodoroCount.value = defaults.pomodoroCount
+  countdownDuration.value = defaults.countdownDuration
+  setCountdowns([], { persist })
+  if (persist) {
+    saveTimerSettings(timerMode.value, pomodoroCount.value, countdownDuration.value)
+  }
+  if (!isRunning.value) timeLeft.value = minToSec(focusDuration.value)
+  if (!prevApplying) nextTick(() => { applyingRemote = false })
 }
 
 const inputPlaylistId = ref('')
-const selectedPlatform = ref(platform.value)
+const selectedPlatform = ref(PLATFORMS.some(p => p.value === platform.value) ? platform.value : 'netease')
 const selectedBitrate = ref(bitrate.value)
 
-watch(selectedBitrate, (newVal) => {
+watch(selectedBitrate, async (newVal) => {
+  const ok = await setBitrate(newVal)
+  if (ok !== true) return
   const ap = getAPlayerInstance()
-  const currentIndex = ap ? ap.list.index : -1
-  const isPlaying = ap ? !ap.paused : false
-  setBitrate(newVal)
-  const checkAndReplace = () => {
-    const ap2 = getAPlayerInstance()
-    if (ap2 && songs.value.length > 0) {
-      ap2.list.clear()
-      ap2.list.add(songs.value)
-      if (currentIndex >= 0 && currentIndex < songs.value.length) {
-        ap2.list.switch(currentIndex)
-        if (isPlaying) {
-          setTimeout(() => { ap2.play() }, 100)
-        }
-      }
-    }
-  }
-  setTimeout(checkAndReplace, 500)
+  if (!ap || songs.value.length === 0) return
+  const currentIndex = ap.list?.index ?? -1
+  const wasPlaying = !ap.paused
+  replaceAPlayerSongs(ap, songs.value, {
+    switchIndex: currentIndex >= 0 && currentIndex < songs.value.length ? currentIndex : 0,
+    autoPlay: wasPlaying,
+  })
 })
 const currentTab = ref('pomodoro')
 const currentHitokoto = ref({ text: '', source: '' })
@@ -730,40 +768,13 @@ watch(
     }
     if (ids.length) ensureProfiles(ids)
   },
-  { immediate: true, deep: true }
+  { immediate: true }
 )
-
-const STUDY_DATA_OWNER_KEY = 'study_data_owner_id'
-const getCurrentStudyUserId = () => userId.value || getTokenUserId(token.value)
-const getLocalStudyOwnerId = () => localStorage.getItem(STUDY_DATA_OWNER_KEY) || ''
-const markLocalStudyOwner = () => {
-  const currentUserId = getCurrentStudyUserId()
-  if (currentUserId) localStorage.setItem(STUDY_DATA_OWNER_KEY, currentUserId)
-}
-const isLocalStudyOwnerMismatch = () => {
-  const currentUserId = getCurrentStudyUserId()
-  const localOwnerId = getLocalStudyOwnerId()
-  return tokenUserChanged.value || (!!currentUserId && !!localOwnerId && currentUserId !== localOwnerId)
-}
 
 const TODOS_KEY = 'study_todos'
 const SHOW_TODO_KEY = 'show_todo_on_clock'
-const loadTodos = () => {
-  try {
-    const saved = localStorage.getItem(TODOS_KEY)
-    return saved ? JSON.parse(saved) : []
-  } catch {
-    return []
-  }
-}
-const loadShowTodoOnClock = () => {
-  try {
-    const saved = localStorage.getItem(SHOW_TODO_KEY)
-    return saved === null ? true : saved === 'true'
-  } catch {
-    return true
-  }
-}
+const loadTodos = () => readStoredJson(TODOS_KEY, [], Array.isArray)
+const loadShowTodoOnClock = () => readStoredString(SHOW_TODO_KEY, 'true') === 'true'
 const todos = ref(loadTodos())
 const newTodoText = ref('')
 const showTodoOnClock = ref(loadShowTodoOnClock())
@@ -778,12 +789,12 @@ const sortedTodos = computed(() => [
   ...todos.value.filter(t => !t.completed),
   ...todos.value.filter(t => t.completed),
 ])
-const saveTodos = (sync = true) => {
-  markLocalStudyOwner()
-  try { localStorage.setItem(TODOS_KEY, JSON.stringify(todos.value)) } catch (e) { console.warn('保存待办失败', e) }
+const saveTodos = (sync = true, { markOwner = true } = {}) => {
+  if (markOwner) markOwnerIfReady()
+  writeStoredJson(TODOS_KEY, todos.value)
   if (sync) triggerSync()
 }
-const saveShowTodoOnClock = () => localStorage.setItem(SHOW_TODO_KEY, showTodoOnClock.value.toString())
+const saveShowTodoOnClock = () => writeStoredString(SHOW_TODO_KEY, showTodoOnClock.value)
 const MAX_TODOS = 200
 const todoTip = ref('')
 let todoTipTimer = null
@@ -799,7 +810,7 @@ const addTodo = () => {
     showTodoTip(`最多添加 ${MAX_TODOS} 条待办`)
     return
   }
-  todos.value.unshift({ id: Date.now(), text, completed: false, pinned: false })
+  todos.value.unshift({ id: globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`, text, completed: false, pinned: false })
   newTodoText.value = ''
   saveTodos()
 }
@@ -826,48 +837,33 @@ const deleteTodo = (id) => {
 }
 
 const STATS_KEY = 'study_stats'
-// 与日历共用的本地日期，避免两处各自格式化出现几天后互相不一致
-const pad2 = (value) => String(value).padStart(2, '0')
-const formatLocalDate = (date) => `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
 const getToday = () => formatLocalDate(new Date())
-const normalizeStudyDate = (value) => {
-  if (typeof value !== 'string' || !value) return ''
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? '' : formatLocalDate(parsed)
-}
 const createDefaultStats = () => ({ totalStudyTime: 0, totalPomodoros: 0, todayStudyTime: 0, todayPomodoros: 0, lastDate: getToday() })
 const loadStats = () => {
-  try {
-    const saved = localStorage.getItem(STATS_KEY)
-    if (saved) {
-      const data = JSON.parse(saved)
-      // 旧版本把 lastDate 存成 toDateString 的文本，直接比较会让每个旧用户都被判定成跨天而清零
-      data.lastDate = normalizeStudyDate(data.lastDate)
-      if (data.lastDate !== getToday()) { data.todayStudyTime = 0; data.todayPomodoros = 0; data.lastDate = getToday(); localStorage.setItem(STATS_KEY, JSON.stringify(data)) }
-      return data
-    }
-  } catch {}
-  return createDefaultStats()
+  const data = readStoredJson(STATS_KEY, null, isRecord)
+  if (!data) return createDefaultStats()
+  data.lastDate = normalizeStudyDate(data.lastDate)
+  if (data.lastDate !== getToday()) {
+    data.todayStudyTime = 0
+    data.todayPomodoros = 0
+    data.lastDate = getToday()
+    writeStoredJson(STATS_KEY, data)
+  }
+  return data
 }
 const studyStats = reactive(loadStats())
-const saveStats = (sync = true) => { markLocalStudyOwner(); localStorage.setItem(STATS_KEY, JSON.stringify(studyStats)); if (sync) triggerSync() }
-const resetLocalStudyData = () => {
+const saveStats = (sync = true, { markOwner = true } = {}) => {
+  if (markOwner) markOwnerIfReady()
+  writeStoredJson(STATS_KEY, studyStats)
+  if (sync) triggerSync()
+}
+const resetLocalStudyData = ({ persist = true } = {}) => {
   Object.assign(studyStats, createDefaultStats())
   todos.value = []
-  saveStats(false)
-  saveTodos(false)
-}
-const backupLocalStudyData = () => {
-  try {
-    localStorage.setItem('study_owner_mismatch_backup', JSON.stringify({
-      ownerId: getLocalStudyOwnerId(),
-      currentUserId: getCurrentStudyUserId(),
-      stats: studyStats,
-      todos: todos.value,
-      calendar: getCalendarData(),
-      createdAt: new Date().toISOString(),
-    }))
-  } catch {}
+  if (persist) {
+    saveStats(false, { markOwner: false })
+    saveTodos(false, { markOwner: false })
+  }
 }
 // 页面常驻跨过午夜时，本地“今日”不会自己归零；每次累加前按真实日期校正一次
 const rollStudyDay = () => {
@@ -882,13 +878,39 @@ const addPomodoro = () => { rollStudyDay(); studyStats.totalPomodoros++; studySt
 const resetStats = () => { studyStats.totalStudyTime = 0; studyStats.totalPomodoros = 0; studyStats.todayStudyTime = 0; studyStats.todayPomodoros = 0; studyStats.lastDate = getToday(); saveStats() }
 const formatStudyTime = (seconds) => { const h = Math.floor(seconds / 3600); const m = Math.floor((seconds % 3600) / 60); return h > 0 ? `${h}小时${m}分钟` : `${m}分钟` }
 
-const refreshPlayerList = () => { const ap = getAPlayerInstance(); if (ap) { ap.list.clear(); ap.list.add(songs.value) } }
+const refreshPlayerList = () => {
+  replaceAPlayerSongs(getAPlayerInstance(), songs.value)
+}
+
+const showImportFailureToast = (err) => {
+  if (err === 'bili_unavailable') {
+    triggerSyncToastText('收藏夹无法访问', '请确认收藏夹已设为公开')
+  } else if (err === 'not_found') {
+    triggerSyncToastText('未找到该歌单', '请确认链接有效且已公开')
+  } else if (err === 'meting_unavailable' || err === 'service_unavailable') {
+    triggerSyncToastText('歌单暂时无法加载', '请稍后重试')
+  } else {
+    triggerSyncToastText('未找到可播放的歌曲', '')
+  }
+}
+
+const showImportSuccessToast = (stats) => {
+  if (!stats) return
+  triggerSyncToastText(
+    `已导入 ${stats.matched}/${stats.total} 首`,
+    stats.truncated ? `最多导入前 ${stats.total} 首` : ''
+  )
+}
+
 const applyPlaylist = async () => {
   const raw = inputPlaylistId.value.trim()
   if (!raw) return
 
-  // 允许直接粘贴整条分享链接：自动抠出歌单 ID，并按域名把平台选对
   const parsed = extractPlaylistId(raw)
+  if (parsed.platform === 'bilibili') {
+    triggerSyncToastText('B站收藏夹导入暂不可用', '暂支持网易云、QQ音乐和 Spotify')
+    return
+  }
   if (!parsed.id) {
     triggerSyncToastText('没找到歌单ID', '试试只填纯数字，或粘贴整条分享链接')
     return
@@ -900,22 +922,55 @@ const applyPlaylist = async () => {
 
   const id = parsed.id
   const p = selectedPlatform.value
-  const ok = await applyCustomPlaylist(p, id)
+  const isImported = isImportPlatform(p)
+
+  const ok = await applyCustomPlaylist(p, id, { syncTracks: isImported })
   if (ok === null) return
-  if (!ok) { triggerSyncToastText('歌单加载失败', '检查一下歌单ID是否正确'); return }
+  if (!ok) {
+    if (isImported) {
+      showImportFailureToast(lastImportStats.value?.error || '')
+    } else {
+      triggerSyncToastText('歌单加载失败', '检查一下歌单ID是否正确')
+    }
+    return
+  }
   refreshPlayerList()
   const existing = customPlaylists.value.find(x => x.platform === p && x.playlistId === id)
-  addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
+  if (isImported) {
+    const stats = lastImportStats.value
+    showImportSuccessToast(stats)
+    addCustomPlaylist(p, id, stats?.name || '')
+  } else {
+    addCustomPlaylist(p, id, existing ? '' : await fetchPlaylistName(p, id))
+  }
 }
-const resetPlaylist = async () => { inputPlaylistId.value = ''; await resetToLocal(); refreshPlayerList() }
+const resetPlaylist = async () => { inputPlaylistId.value = ''; if (await resetToLocal()) refreshPlayerList() }
 const applyRecommendPlaylist = async (item) => {
   const ok = await applyCustomPlaylist(item.platform, item.playlistId)
   if (ok === null) return
+  if (!ok) {
+    triggerSyncToastText('歌单加载失败', '')
+    return
+  }
   refreshPlayerList()
 }
 const applyCustomItem = (item) => {
   selectedPlatform.value = item.platform; inputPlaylistId.value = item.playlistId
   return applyRecommendPlaylist(item)
+}
+const rematchCustomItem = async (item) => {
+  selectedPlatform.value = item.platform
+  inputPlaylistId.value = item.playlistId
+  const ok = await refreshImportedPlaylist(item.platform, item.playlistId)
+  if (ok === null) return
+  if (!ok) {
+    showImportFailureToast(lastImportStats.value?.error || '')
+    return
+  }
+  refreshPlayerList()
+  const stats = lastImportStats.value
+  showImportSuccessToast(stats)
+  if (stats?.name) addCustomPlaylist(item.platform, item.playlistId, stats.name)
 }
 
 const keyOf = (item) => item.platform + '_' + item.playlistId
@@ -936,6 +991,10 @@ const removeCustomItem = (item) => {
 }
 
 const shareCurrentSong = () => {
+  if (isImportPlatform(platform.value)) {
+    triggerSyncToastText('该歌单暂不支持分享', '')
+    return
+  }
   const ap = getAPlayerInstance()
   if (!ap) return
   const index = ap.list?.index ?? 0
@@ -982,6 +1041,10 @@ const findSongIndex = (list, songIndex, songName) => {
 
 const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, songIndex, name } = {}) => {
   if (!targetPlatform || !targetId || !Number.isFinite(songIndex)) return
+  if (isImportPlatform(targetPlatform)) {
+    triggerSyncToastText('该歌单暂不支持分享', '')
+    return
+  }
   if (!PLATFORMS.some(p => p.value === targetPlatform)) {
     triggerSyncToastText('不支持的音乐平台', '')
     return
@@ -997,22 +1060,23 @@ const playSharedSong = async ({ platform: targetPlatform, playlistId: targetId, 
 
   const ok = await applyCustomPlaylist(targetPlatform, targetId)
   if (ok === null) return
-  if (songs.value.length === 0) {
+  if (!ok || songs.value.length === 0) {
     triggerSyncToastText('歌单不可用', '')
     return
   }
-  ap.list.clear()
-  ap.list.add(songs.value)
-  ap.list.switch(findSongIndex(songs.value, songIndex, name))
-  ap.play()
+  replaceAPlayerSongs(ap, songs.value, {
+    switchIndex: findSongIndex(songs.value, songIndex, name),
+    autoPlay: true,
+  })
 }
 const getPlaylistUrl = (platform, id) => {
   const urls = {
     netease: `https://music.163.com/#/playlist?id=${id}`,
     tencent: `https://y.qq.com/n/ryqq/playlist/${id}`,
+    spotify: `https://open.spotify.com/playlist/${id}`,
     kugou: `https://www.kugou.com/yy/special/single/${id}.html`,
     kuwo: `http://www.kuwo.cn/playlist_detail/${id}`,
-    bilibili: `https://www.bilibili.com/audio/am${id}`
+    bilibili: `https://www.bilibili.com/medialist/detail/ml${id}`
   }
   return urls[platform] || '#'
 }
@@ -1069,6 +1133,8 @@ let phaseEndTime = null
 let lastRecordedTimeLeft = 0
 let hitokotoInterval = null
 let wasMusicPlayingBeforeBreak = false
+let resumingVisibility = false
+let hiddenSince = typeof document !== 'undefined' && document.visibilityState === 'hidden' ? Date.now() : null
 const isPageVisible = () => typeof document==='undefined'||document.visibilityState==='visible'
 const getPhaseDuration = (status = currentStatus.value) => {
   if (status === STATUS.FOCUS) return minToSec(focusDuration.value)
@@ -1094,7 +1160,7 @@ const shouldRecordFocus = () => timerMode.value === 'countdown' || (timerMode.va
 const clearScheduledTick = () => {
   if (timer) { clearTimeout(timer); timer = null }
 }
-const shouldApplyImmediateAudioTransition = (completedAt) => !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
+const shouldApplyImmediateAudioTransition = (completedAt) => resumingVisibility || !isPageVisible() || !!(completedAt && Date.now() - completedAt > 1500)
 const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
   const ap = getAPlayerInstance()
   const immediate = shouldApplyImmediateAudioTransition(completedAt)
@@ -1108,19 +1174,19 @@ const updateMusicForPhaseTransition = (completedStatus, completedAt) => {
     return
   }
   if (pauseMusicDuringBreak.value && wasMusicPlayingBeforeBreak && ap) {
-    fadeMusicIn(ap, null, 2, { immediate })
+    fadeMusicIn(ap, null, 2, { immediate, resumeFromBreak: true })
   }
   wasMusicPlayingBeforeBreak = false
 }
 const notifyPhaseComplete = (completedStatus, completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   const statusTextMap = { [STATUS.FOCUS]: '专注', [STATUS.BREAK]: '休息', [STATUS.LONG_BREAK]: '长休' }
   const alertMsg = `${statusTextMap[completedStatus]}已完成！`
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('番茄钟', { body: alertMsg, icon: '/favicon.ico' }) } catch(e) {}
 }
 const notifyCountdownComplete = (completedAt) => {
-  if (isPageVisible() && completedAt && Date.now() - completedAt > 1500) return
+  if (resumingVisibility && completedAt < Date.now()) return
   playNotificationSound()
   try { if ('Notification' in window && Notification.permission === 'granted') new Notification('倒计时', { body: '倒计时结束了！', icon: '/favicon.ico' }) } catch(e) {}
 }
@@ -1139,18 +1205,13 @@ const moveToNextPhase = (completedStatus, completedAt) => {
   timeLeft.value = getPhaseDuration(currentStatus.value)
   lastRecordedTimeLeft = timeLeft.value
   phaseEndTime = completedAt + timeLeft.value * 1000
-  updateMusicForPhaseTransition(completedStatus, completedAt)
 }
+
 
 watch(focusDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value === STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(STATUS.FOCUS); savePomodoroSettings(newVal, breakDuration.value, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch(breakDuration, (newVal) => { if (timerMode.value === 'pomodoro' && currentStatus.value !== STATUS.FOCUS && !isRunning.value) timeLeft.value = getPhaseDuration(currentStatus.value); savePomodoroSettings(focusDuration.value, newVal, pauseMusicDuringBreak.value, hidePomodoroOnIdle.value, showHitokoto.value); triggerSync() })
 watch([pauseMusicDuringBreak], () => { saveCurrentMusicPauseSettings(); triggerSync() })
-watch(hidePomodoroOnIdle, (newVal) => {
-  if (newVal) {
-    document.addEventListener('mousemove', handleGlobalMouseMove)
-  } else {
-    document.removeEventListener('mousemove', handleGlobalMouseMove)
-  }
+watch(hidePomodoroOnIdle, () => {
   saveCurrentMusicPauseSettings()
   triggerSync()
 })
@@ -1175,6 +1236,7 @@ watch(countdownDuration, (v) => {
   triggerSync()
 })
 watch(notificationVolume, () => { saveNotificationVolume(notificationVolume.value) })
+watch(countdowns, () => { triggerSync() })
 
 const setHitokoto = async () => {
   currentHitokoto.value = getRandomQuote()
@@ -1273,6 +1335,7 @@ const timerUpdate = () => {
   }
 
   const now = Date.now()
+  const statusBefore = currentStatus.value
   const completedPhases = []
   let guard = 0
 
@@ -1290,9 +1353,12 @@ const timerUpdate = () => {
 
   if (completedPhases.length > 0) {
     const lastCompletion = completedPhases[completedPhases.length - 1]
-    const shouldNotify = completedPhases.length === 1
-      ? true
-      : !isPageVisible()
+    const wasFocus = statusBefore === STATUS.FOCUS
+    const isFocus = currentStatus.value === STATUS.FOCUS
+    if (wasFocus !== isFocus) {
+      updateMusicForPhaseTransition(wasFocus ? STATUS.FOCUS : STATUS.BREAK, lastCompletion.completedAt)
+    }
+    const shouldNotify = !resumingVisibility && completedPhases.length === 1
     if (shouldNotify) notifyPhaseComplete(lastCompletion.completedStatus, lastCompletion.completedAt)
   }
 
@@ -1446,70 +1512,13 @@ onMounted(() => {
 })
 
 onMounted(async () => {
-  if (isLoggedIn.value && !isTokenExpired()) {
-    try {
-      if (isLocalStudyOwnerMismatch()) {
-        backupLocalStudyData()
-        if (pushTimeout) {
-          clearTimeout(pushTimeout)
-          pushTimeout = null
-        }
-        const [remoteData, remoteCalendar] = await Promise.all([fetchRemoteData(), fetchCalendar()])
-        if (remoteData) {
-          applyRemoteData(remoteData)
-          if (!remoteData.settings) resetPomodoroSettings()
-        } else {
-          resetLocalStudyData()
-          resetPomodoroSettings()
-        }
-        setCalendarData(remoteCalendar)
-        markLocalStudyOwner()
-        clearTokenUserChanged()
-      } else {
-        if (!getLocalStudyOwnerId()) markLocalStudyOwner()
-        const { autoMerged, applyRemote } = await syncOnLogin(studyStats, todos.value, withCountdownsSettings())
-        if (applyRemote) applyRemoteData(applyRemote)
-        if (autoMerged) triggerSyncToast()
-
-        const remoteCalendar = await fetchCalendar()
-        const local = getCalendarData()
-        const allDates = new Set([...Object.keys(remoteCalendar.dailyLog || {}), ...Object.keys(local.dailyLog || {})])
-        const mergedLog = {}
-        for (const date of allDates) {
-          const r = remoteCalendar.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          const l = local.dailyLog?.[date] || { studyTime: 0, pomodoros: 0 }
-          mergedLog[date] = {
-            studyTime: Math.max(r.studyTime || 0, l.studyTime || 0),
-            pomodoros: Math.max(r.pomodoros || 0, l.pomodoros || 0),
-          }
-        }
-        const allPlanDates = new Set([...Object.keys(remoteCalendar.plans || {}), ...Object.keys(local.plans || {})])
-        const mergedPlans = {}
-        for (const date of allPlanDates) {
-          const seen = new Set()
-          mergedPlans[date] = []
-          for (const plan of [...(local.plans?.[date] || []), ...(remoteCalendar.plans?.[date] || [])]) {
-            const key = plan?.id ?? JSON.stringify(plan)
-            if (!seen.has(key)) {
-              seen.add(key)
-              mergedPlans[date].push(plan)
-            }
-          }
-        }
-        setCalendarData({ dailyLog: mergedLog, plans: mergedPlans })
-        await pushCalendar(mergedLog, mergedPlans)
-      }
-    } catch (error) {
-      console.error('Study sync skipped:', error)
-    }
-  }
-
   setHitokoto()
   showHitokotoAnimation.value = true
   if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission()
   timeInterval = setInterval(() => { currentTime.value = new Date() }, 1000)
   hitokotoInterval = setInterval(rotateHitokoto, 5 * 60 * 1000)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  await loadAccountData()
 })
 onUnmounted(() => {
   clearScheduledTick()
@@ -1517,12 +1526,19 @@ onUnmounted(() => {
   if (hitokotoInterval) clearInterval(hitokotoInterval)
   if (syncToastTimer) { clearTimeout(syncToastTimer); syncToastTimer = null }
   if (todoTipTimer) clearTimeout(todoTipTimer)
+  disposeWorkspace()
   document.removeEventListener('visibilitychange', handleVisibilityChange)
 })
 const handleVisibilityChange = () => {
-  if (document.visibilityState === 'visible' && isRunning.value) {
-    timerUpdate()
+  if (document.visibilityState === 'hidden') {
+    hiddenSince = Date.now()
+    return
   }
+  if (isRunning.value) {
+    resumingVisibility = hiddenSince !== null
+    try { timerUpdate() } finally { resumingVisibility = false }
+  }
+  hiddenSince = null
 }
 </script>
 
@@ -1741,7 +1757,7 @@ const handleVisibilityChange = () => {
 .settings-panel { background: rgba(255, 255, 255, 0.1); backdrop-filter: blur(30px); border-radius: 20px; border: 1px solid rgba(255, 255, 255, 0.2); width: 90%; max-width: 550px; height: 70vh; max-height: 90vh; overflow: hidden; display: flex; flex-direction: column; }
 
 @media (max-width: 768px) {
-  .settings-panel { width: 95%; max-width: none; height: 80vh; height: 80dvh; max-height: calc(100% - 2rem); border-radius: 15px; }
+  .settings-panel { width: 95%; max-width: none; height: 80vh; height: 80dvh; max-height: calc(100% - 2rem); max-height: calc(100dvh - 1rem); border-radius: 15px; }
 }
 .settings-header { display: flex; justify-content: space-between; align-items: center; padding: 1.2rem 1.5rem; border-bottom: 1px solid rgba(255, 255, 255, 0.1); flex-shrink: 0; }
 .settings-header h3 { color: white; margin: 0; font-size: 1.1rem; }
@@ -1945,6 +1961,9 @@ const handleVisibilityChange = () => {
 .remove-btn { flex-shrink: 0; background: none; border: none; color: rgba(255, 255, 255, 0.4); font-size: 0.75rem; cursor: pointer; padding: 0.2rem 0.4rem; border-radius: 4px; transition: all 0.2s ease; }
 .remove-btn:hover { color: rgba(255, 120, 120, 0.9); background: rgba(255, 80, 80, 0.12); }
 .remove-btn.confirming { color: rgba(255, 140, 140, 0.95); background: rgba(255, 80, 80, 0.2); }
+.rematch-btn { flex-shrink: 0; background: none; border: none; color: rgba(57, 197, 187, 0.75); font-size: 0.75rem; cursor: pointer; padding: 0.2rem 0.4rem; border-radius: 4px; transition: all 0.2s ease; }
+.rematch-btn:hover { color: rgba(57, 197, 187, 1); background: rgba(57, 197, 187, 0.12); }
+.import-progress { font-size: 0.8rem; color: rgba(57, 197, 187, 0.9); margin: -0.4rem 0 0.8rem; text-align: left; font-variant-numeric: tabular-nums; }
 .recommend-id-text { font-size: 0.75rem; color: rgba(255, 255, 255, 0.5); font-variant-numeric: tabular-nums; }
 /* 我的歌单：单列行，窄面板下 ID 与删除不再换行 */
 .recommend-list.custom-list { display: flex; flex-direction: column; gap: 0.6rem; }

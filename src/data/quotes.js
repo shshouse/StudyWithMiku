@@ -27,7 +27,7 @@ export const quotesList = [
   { text: '我可以告诉你当年我也一样郁闷吗', source: '马晨/舒欢' },//by spring
   { text: '梦想还是要有的，不然哪天喝多了你跟人聊啥', source: 'チョウモ' },//by チョウモ
   { text: '在隆冬，我终于知道，我身上有一个不可战胜的夏天', source: '加缪' },//by 克鲁尼
-  { text: '为学日益，为道日损', source: '加缪' },//by 克鲁尼
+  { text: '为学日益，为道日损', source: '老子' },//by 克鲁尼
   { text: '人生而自由,却无不在枷锁之中', source: '卢梭' },//by 克鲁尼
   { text: '我一点一点的开垦着将我困住的沼泽,我无穷无尽地裂变自己', source: '加缪' },//by 克鲁尼
   { text: '破山中贼易, 破心中贼难', source: '加缪' },//by 克鲁尼
@@ -52,6 +52,10 @@ export const quotesList = [
   { text: 'There are the pursued,the pursuing,the busy,and the tired', source: '立身处世,要么被人追求,要么追求别人,要么忙忙碌碌,要么劳累不堪' },//by Yasmin
   { text: '水洼间轻盈跃动,有如水黾般自如', source: '《夜の踊り子》' }, //by 可爱的1208
   { text: '大家真的都有坏故事的过去,所以我们更要期待好故事的未来!', source: '爱吃葱末' },//by 可爱的葱末！
+  { text: '于困境中撕裂,于挫折中支离,于成长中重塑', source: '《所以我伸出了手》' },//by winverx！
+  { text: '每一步都值得被铭记,哪怕走得慢,也在靠近自己想要成为的样子', source: '江江！' },//by 江江！
+  { text: '瞳孔和戒指一样是圆的,你只需要望着我就行了,我会说我愿意的', source: '江江！' },//by 江江！
+
 
   // { text: '与其临渊羡鱼，不如退而结网', source: '《汉书》' },
   // { text: '学习是唯一一件，投入越多回报越确定的事情', source: '' },

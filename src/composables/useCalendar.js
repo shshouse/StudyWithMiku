@@ -1,40 +1,42 @@
 import { ref, computed } from 'vue'
+import { isRecord, readStoredJson, writeStoredJson } from '../utils/storage.js'
+import { formatLocalDate, isDateKey } from '../utils/date.js'
 
 const CALENDAR_KEY = 'study_calendar'
 const DAILY_LOG_KEY = 'study_daily_log'
+const nonnegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
 
-const formatDate = (date) => {
-  const y = date.getFullYear()
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${y}-${m}-${d}`
+export function sanitizeDailyLog(value) {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value)
+    .filter(([date, log]) => isDateKey(date) && isRecord(log))
+    .map(([date, log]) => [date, {
+      studyTime: nonnegative(log.studyTime) ? log.studyTime : 0,
+      pomodoros: nonnegative(log.pomodoros) ? log.pomodoros : 0,
+    }]))
 }
+
+export function sanitizePlans(value) {
+  if (!isRecord(value)) return {}
+  return Object.fromEntries(Object.entries(value)
+    .filter(([date, plans]) => isDateKey(date) && Array.isArray(plans))
+    .map(([date, plans]) => [date, plans.filter(plan => isRecord(plan) &&
+      (typeof plan.id === 'string' || typeof plan.id === 'number') && typeof plan.text === 'string')]))
+}
+
+const formatDate = (date) => formatLocalDate(date)
 
 const getToday = () => formatDate(new Date())
 
 // 每日学习记录 { '2026-03-27': { studyTime: 3600, pomodoros: 4 } }
-const loadDailyLog = () => {
-  try {
-    const saved = localStorage.getItem(DAILY_LOG_KEY)
-    return saved ? JSON.parse(saved) : {}
-  } catch { return {} }
-}
+const loadDailyLog = () => sanitizeDailyLog(readStoredJson(DAILY_LOG_KEY, {}))
 
-const saveDailyLog = (log) => {
-  localStorage.setItem(DAILY_LOG_KEY, JSON.stringify(log))
-}
+const saveDailyLog = (log) => writeStoredJson(DAILY_LOG_KEY, log)
 
 // 学习计划 { '2026-03-27': [{ id, text, done, color }] }
-const loadPlans = () => {
-  try {
-    const saved = localStorage.getItem(CALENDAR_KEY)
-    return saved ? JSON.parse(saved) : {}
-  } catch { return {} }
-}
+const loadPlans = () => sanitizePlans(readStoredJson(CALENDAR_KEY, {}))
 
-const savePlans = (plans) => {
-  localStorage.setItem(CALENDAR_KEY, JSON.stringify(plans))
-}
+const savePlans = (plans) => writeStoredJson(CALENDAR_KEY, plans)
 
 const dailyLog = ref(loadDailyLog())
 const plans = ref(loadPlans())
@@ -47,12 +49,14 @@ export function useCalendar() {
 
   const prevMonth = () => {
     const d = new Date(currentMonth.value)
+    d.setDate(1)
     d.setMonth(d.getMonth() - 1)
     currentMonth.value = d
   }
 
   const nextMonth = () => {
     const d = new Date(currentMonth.value)
+    d.setDate(1)
     d.setMonth(d.getMonth() + 1)
     currentMonth.value = d
   }
@@ -153,14 +157,12 @@ export function useCalendar() {
     plans: plans.value,
   })
 
-  const setCalendarData = (data) => {
-    if (data.dailyLog) {
-      dailyLog.value = data.dailyLog
-      saveDailyLog(data.dailyLog)
-    }
-    if (data.plans) {
-      plans.value = data.plans
-      savePlans(data.plans)
+  const setCalendarData = (data, { persist = true } = {}) => {
+    dailyLog.value = sanitizeDailyLog(data?.dailyLog)
+    plans.value = sanitizePlans(data?.plans)
+    if (persist) {
+      saveDailyLog(dailyLog.value)
+      savePlans(plans.value)
     }
   }
 

@@ -4,11 +4,13 @@ const STUDY_TOKEN_KEY = 'study_auth_token'
 const STUDY_USER_KEY = 'study_auth_user'
 const STUDY_USER_ID_KEY = 'study_auth_user_id'
 const STUDY_TOKEN_USER_CHANGED_KEY = 'study_auth_token_user_changed'
+const STUDY_PREV_USER_ID_KEY = 'study_auth_prev_user_id'
 
 const token = ref(localStorage.getItem(STUDY_TOKEN_KEY) || '')
 const username = ref(localStorage.getItem(STUDY_USER_KEY) || '')
 const userId = ref(getTokenUserId(token.value) || localStorage.getItem(STUDY_USER_ID_KEY) || '')
 const tokenUserChanged = ref(sessionStorage.getItem(STUDY_TOKEN_USER_CHANGED_KEY) === '1')
+const previousTokenUserId = ref(sessionStorage.getItem(STUDY_PREV_USER_ID_KEY) || '')
 const sessionExpired = ref(false)
 const isLoggedIn = computed(() => !!token.value)
 
@@ -55,9 +57,9 @@ export function getTokenUserId(studyToken) {
      }
  }
 
-const MIKUMOD_URL = import.meta.env.VITE_MIKUMOD_URL || 'https://mikumod.com'
-const MIKUMOD_API = import.meta.env.VITE_MIKUMOD_API_URL || MIKUMOD_URL
-const STUDY_URL = import.meta.env.VITE_STUDY_URL || 'https://study.mikumod.com'
+const MIKUMOD_URL = import.meta.env?.VITE_MIKUMOD_URL || 'https://mikumod.com'
+const MIKUMOD_API = import.meta.env?.VITE_MIKUMOD_API_URL || MIKUMOD_URL
+const STUDY_URL = import.meta.env?.VITE_STUDY_URL || 'https://study.mikumod.com'
 
 export function useStudyAuth() {
 
@@ -91,11 +93,14 @@ export function useStudyAuth() {
 
             token.value = callbackToken
             tokenUserChanged.value = changed
+            previousTokenUserId.value = changed ? previousUserId : ''
             localStorage.setItem(STUDY_TOKEN_KEY, callbackToken)
             if (changed) {
                 sessionStorage.setItem(STUDY_TOKEN_USER_CHANGED_KEY, '1')
+                sessionStorage.setItem(STUDY_PREV_USER_ID_KEY, previousUserId)
             } else {
                 sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+                sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
             }
 
 
@@ -112,37 +117,45 @@ export function useStudyAuth() {
 
 
     const logout = async () => {
-        if (token.value) {
-            try {
-                const response = await fetch(`${MIKUMOD_API}/api/study/logout`, {
-                    method: 'POST',
-                    headers: getAuthHeaders(),
-                    cache: 'no-store',
-                })
-                if (!response.ok && response.status !== 401) {
-                    throw new Error(`退出登录失败: ${response.status}`)
-                }
-            } catch (error) {
-                console.error('Study logout error:', error)
-                return false
-            }
-        }
-
+        const logoutToken = token.value
         token.value = ''
         username.value = ''
         userId.value = ''
         tokenUserChanged.value = false
+        previousTokenUserId.value = ''
         sessionExpired.value = false
         localStorage.removeItem(STUDY_TOKEN_KEY)
         localStorage.removeItem(STUDY_USER_KEY)
         localStorage.removeItem(STUDY_USER_ID_KEY)
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+        sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
+        if (logoutToken) {
+            const controller = new AbortController()
+            const timeoutId = setTimeout(() => controller.abort(), 5000)
+            try {
+                const response = await fetch(`${MIKUMOD_API}/api/study/logout`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${logoutToken}` },
+                    cache: 'no-store',
+                    signal: controller.signal,
+                })
+                if (!response.ok && response.status !== 401) {
+                    console.error('Study logout error:', response.status)
+                }
+            } catch (error) {
+                console.error('Study logout error:', error)
+            } finally {
+                clearTimeout(timeoutId)
+            }
+        }
         return true
     }
 
     const clearTokenUserChanged = () => {
         tokenUserChanged.value = false
+        previousTokenUserId.value = ''
         sessionStorage.removeItem(STUDY_TOKEN_USER_CHANGED_KEY)
+        sessionStorage.removeItem(STUDY_PREV_USER_ID_KEY)
     }
 
 
@@ -155,7 +168,7 @@ export function useStudyAuth() {
     const isTokenExpired = () => {
         if (!token.value) return true
         const payload = getTokenPayload(token.value)
-        if (!payload) return true
+        if (!payload || typeof payload.exp !== 'number') return true
         return payload.exp < Math.floor(Date.now() / 1000)
     }
 
@@ -179,6 +192,7 @@ export function useStudyAuth() {
         username,
         userId,
         tokenUserChanged,
+        previousTokenUserId,
         sessionExpired,
         isLoggedIn,
         login,

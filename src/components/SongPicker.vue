@@ -25,7 +25,7 @@
     <div v-if="mode === 'add' && query" class="results">
       <p v-if="!onlineSearched && !busy" class="empty">点击「搜索」查找{{ selectedSourceLabel }}歌曲</p>
       <p v-else-if="busy || error || !onlineResults.length" class="empty" role="status">{{ busy ? '正在搜索…' : error || '没有找到匹配歌曲' }}</p>
-      <div v-for="song in onlineResults" :key="song.sourceId" class="result add-result">
+      <div v-for="song in onlineResults" :key="songKey(song)" class="result add-result">
         <div class="song-copy"><strong>{{ song.name }}</strong><span>{{ song.artist }}</span></div>
         <button type="button" class="placement" :disabled="alreadyInList(song)" @click="add(song, 'end')"><Check v-if="alreadyInList(song)" :size="13" /><Plus v-else :size="13" />末尾</button>
         <button type="button" class="placement next" :disabled="alreadyInList(song)" @click="add(song, 'next')"><Check v-if="alreadyInList(song)" :size="13" /><SkipForward v-else :size="13" />下一首</button>
@@ -59,6 +59,7 @@ const selectedSourceLabel = computed(() => SEARCH_SOURCES.find(source => source.
 const query = computed(() => text.value.trim().toLocaleLowerCase())
 const filtered = computed(() => props.player.list.audios.map((song, index) => ({ song, index }))
   .filter(({ song }) => `${song.name} ${song.artist}`.toLocaleLowerCase().includes(query.value)))
+const queuedKeys = computed(() => new Set(props.player.list.audios.map(songKey).filter(Boolean)))
 let request
 let noticeTimer
 const observer = new MutationObserver(syncVisibility)
@@ -73,84 +74,67 @@ onMounted(() => {
     observer.observe(node, { attributes: true, attributeFilter: ['class'] })
   }
 })
-onBeforeUnmount(() => { observer.disconnect(); request?.abort(); clearTimeout(noticeTimer) })
-function open(target) {
+onBeforeUnmount(() => { observer.disconnect(); resetSearch() })
+function resetSearch() {
   request?.abort()
   request = undefined
+  clearTimeout(noticeTimer)
   busy.value = false
-  mode.value = target
-  text.value = ''
   onlineResults.value = []
   onlineSearched.value = false
   error.value = notice.value = ''
+}
+watch([text, searchSource, bitrate], resetSearch, { flush: 'sync' })
+function open(target) {
+  mode.value = target
+  text.value = ''
   emit('focus-change', true)
   // Focus during the user's tap so mobile keyboards open immediately.
   form.value.style.display = 'flex'
   input.value.focus({ preventScroll: true })
 }
 function close() {
-  request?.abort()
-  request = undefined
-  busy.value = false
   mode.value = ''
   text.value = ''
   input.value?.blur()
-  onlineResults.value = []
-  onlineSearched.value = false
-  error.value = notice.value = ''
   emit('focus-change', false)
 }
 function clearText() {
   text.value = ''
-  onlineResults.value = []
-  onlineSearched.value = false
-  error.value = ''
   input.value?.focus({ preventScroll: true })
 }
-watch(text, () => {
-  request?.abort()
-  busy.value = false
-  error.value = ''
-  if (mode.value === 'add') {
-    onlineResults.value = []
-    onlineSearched.value = false
-  }
-}, { flush: 'sync' })
-watch(searchSource, () => {
-  request?.abort()
-  busy.value = false
-  onlineResults.value = []
-  onlineSearched.value = false
-  error.value = ''
-}, { flush: 'sync' })
 
 async function searchOnline() {
-  if (!query.value || busy.value) return
-  request?.abort()
+  if (mode.value !== 'add' || !query.value || busy.value) return
   const controller = request = new AbortController()
   busy.value = true
   onlineSearched.value = true
   onlineResults.value = []
   error.value = ''
   try {
-    onlineResults.value = await searchSongs(text.value.trim(), bitrate.value, controller.signal, searchSource.value)
+    const results = await searchSongs(text.value.trim(), bitrate.value, controller.signal, searchSource.value)
+    if (request === controller) onlineResults.value = results
   } catch {
-    if (!controller.signal.aborted) error.value = '搜索服务暂时不可用，请稍后重试'
+    if (request === controller) error.value = '搜索服务暂时不可用，请稍后重试'
   } finally {
-    if (!controller.signal.aborted) busy.value = false
+    if (request === controller) {
+      request = undefined
+      busy.value = false
+    }
   }
 }
+function songKey(song) {
+  if (song.source && song.sourceId) return `${song.source}:${song.sourceId}`
+  // Older cached playlists may only identify a track in its Meting URL.
+  try {
+    const params = new URL(song.url, location.href).searchParams
+    const source = song.source || params.get('server')
+    const id = song.sourceId || params.get('id')
+    if (source && id) return `${source}:${id}`
+  } catch { /* local song without a provider ID */ }
+}
 function alreadyInList(song) {
-  return props.player.list.audios.some(item => {
-    if (item.source === song.source && item.sourceId === song.sourceId) return true
-    try {
-      const url = new URL(item.url, location.href)
-      const itemSource = item.source || url.searchParams.get('server')
-      return itemSource === song.source && url.searchParams.get('id') === song.sourceId
-    } catch {
-      return false
-    }
-  })
+  return queuedKeys.value.has(songKey(song))
 }
 function add(song, placement) {
   if (loading.value) { notice.value = '歌单正在加载，请稍后再添加'; return }
@@ -181,7 +165,6 @@ form button { flex:none; min-width:30px; height:32px; display:flex; justify-cont
 .mode-label { flex:none; color:#288f87; font-size:11px; white-space:nowrap; }
 .source-select { flex:none; max-width:75px; height:27px; padding:0 2px; border:1px solid #e5edeb; border-radius:5px; background:#fff; color:#526765; font-size:10px; }
 input { flex:1; min-width:0; height:34px; padding:0 5px; outline:none; border:0; background:transparent; color:#344247; font:14px Arial,sans-serif; caret-color:#168980; user-select:text; -webkit-user-select:text; pointer-events:auto; }
-@media(pointer:coarse) { input { font-size:16px; } }
 input::placeholder { color:#aab3b4; }
 .search-submit { gap:3px; padding:0 6px; color:#17877e; font-size:11px; white-space:nowrap; }
 .search-submit:disabled { color:#acb5b5; }
@@ -199,6 +182,15 @@ input::placeholder { color:#aab3b4; }
 .placement:disabled { color:#99a5a4; background:#f4f5f5; cursor:default; }
 .empty,.notice { margin:0; padding:13px 10px; color:#899596; font-size:11px; text-align:center; }
 .notice { position:absolute; bottom:100%; left:0; right:0; padding:8px; background:#f1f9f8; color:#367e79; }
+@media (pointer:coarse) {
+  .actions,form { height:48px; gap:4px; padding:0 6px; }
+  .mode-label { display:none; }
+  input,.source-select { font-size:16px; height:40px; }
+  .source-select { max-width:96px; }
+  .action,form button,.placement { min-height:40px; }
+  form button { min-width:36px; }
+  .result { min-height:44px; }
+}
 </style>
 <style>
 #aplayer.aplayer-fixed .aplayer-list:not(.aplayer-list-hide) { max-height:none!important; background:#fff; border-top:0; height:min(200px,42dvh); }

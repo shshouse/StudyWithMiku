@@ -84,7 +84,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import ChatPanel from './ChatPanel.vue'
 
 const props = defineProps({
@@ -113,6 +113,8 @@ defineEmits(['close', 'login', 'ui-enter', 'ui-leave', 'focus'])
 const STORAGE_KEY = 'study_floating_chat_layout'
 const MIN_WIDTH = 300
 const MIN_HEIGHT = 380
+const COMPACT_MIN_WIDTH = 220
+const COMPACT_MIN_HEIGHT = 200
 const DEFAULT_WIDTH = MIN_WIDTH
 const DEFAULT_HEIGHT = MIN_HEIGHT
 const MARGIN = 12
@@ -121,23 +123,42 @@ const containerRef = ref(null)
 const isDragging = ref(false)
 const isResizing = ref(false)
 
+const readViewport = () => {
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null
+  return {
+    width: vv?.width || (typeof window !== 'undefined' ? window.innerWidth : 1024),
+    height: vv?.height || (typeof window !== 'undefined' ? window.innerHeight : 768),
+    offsetTop: vv?.offsetTop || 0,
+  }
+}
+
+const viewport = reactive(readViewport())
+
+const syncViewport = () => {
+  const next = readViewport()
+  viewport.width = next.width
+  viewport.height = next.height
+  viewport.offsetTop = next.offsetTop
+}
+
 const clampPosition = (x, y, width, height) => {
-  const maxX = Math.max(MARGIN, window.innerWidth - width - MARGIN)
-  const maxY = Math.max(MARGIN, window.innerHeight - height - MARGIN)
+  const minY = viewport.offsetTop + MARGIN
+  const maxX = Math.max(MARGIN, viewport.width - width - MARGIN)
+  const maxY = Math.max(minY, viewport.offsetTop + viewport.height - height - MARGIN)
   return {
     x: Math.min(Math.max(MARGIN, x), maxX),
-    y: Math.min(Math.max(MARGIN, y), maxY),
+    y: Math.min(Math.max(minY, y), maxY),
   }
 }
 
 const clampSize = (width, height) => ({
   width: Math.min(
     Math.max(MIN_WIDTH, width),
-    Math.max(MIN_WIDTH, window.innerWidth - MARGIN * 2)
+    Math.max(COMPACT_MIN_WIDTH, viewport.width - MARGIN * 2)
   ),
   height: Math.min(
     Math.max(MIN_HEIGHT, height),
-    Math.max(MIN_HEIGHT, window.innerHeight - MARGIN * 2)
+    Math.max(COMPACT_MIN_HEIGHT, viewport.height - MARGIN * 2)
   ),
 })
 
@@ -183,11 +204,18 @@ const saveLayout = () => {
   }
 }
 
+// 软键盘弹出缩小 visualViewport 时只做渲染期临时上抬，不覆写用户保存的原始坐标，收起键盘即可自动回落原位
+const renderedLayout = computed(() => {
+  const size = clampSize(layout.value.width, layout.value.height)
+  const pos = clampPosition(layout.value.x, layout.value.y, size.width, size.height)
+  return { ...pos, ...size }
+})
+
 const containerStyle = computed(() => ({
-  left: `${layout.value.x}px`,
-  top: `${layout.value.y}px`,
-  width: `${layout.value.width}px`,
-  height: `${layout.value.height}px`,
+  left: `${renderedLayout.value.x}px`,
+  top: `${renderedLayout.value.y}px`,
+  width: `${renderedLayout.value.width}px`,
+  height: `${renderedLayout.value.height}px`,
   zIndex: props.windowOrder,
 }))
 
@@ -202,7 +230,9 @@ const getPointer = (e) => {
 const onDragStart = (e) => {
   if (e.button !== undefined && e.button !== 0) return
   const pointer = getPointer(e)
-  dragOffset = { x: pointer.x - layout.value.x, y: pointer.y - layout.value.y }
+  const current = renderedLayout.value
+  layout.value = { ...current }
+  dragOffset = { x: pointer.x - current.x, y: pointer.y - current.y }
   isDragging.value = true
   window.addEventListener('mousemove', onDragMove)
   window.addEventListener('mouseup', onDragEnd)
@@ -238,11 +268,13 @@ const onDragEnd = () => {
 const onResizeStart = (e) => {
   if (e.button !== undefined && e.button !== 0) return
   const pointer = getPointer(e)
+  const current = renderedLayout.value
+  layout.value = { ...current }
   resizeStart = {
     x: pointer.x,
     y: pointer.y,
-    width: layout.value.width,
-    height: layout.value.height,
+    width: current.width,
+    height: current.height,
   }
   isResizing.value = true
   window.addEventListener('mousemove', onResizeMove)
@@ -275,18 +307,17 @@ const onResizeEnd = () => {
   saveLayout()
 }
 
-const onWindowResize = () => {
-  const nextSize = clampSize(layout.value.width, layout.value.height)
-  const nextPos = clampPosition(layout.value.x, layout.value.y, nextSize.width, nextSize.height)
-  layout.value = { ...nextPos, ...nextSize }
-}
-
 onMounted(() => {
-  window.addEventListener('resize', onWindowResize)
+  syncViewport()
+  window.addEventListener('resize', syncViewport)
+  window.visualViewport?.addEventListener('resize', syncViewport)
+  window.visualViewport?.addEventListener('scroll', syncViewport)
 })
 
 onUnmounted(() => {
-  window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('resize', syncViewport)
+  window.visualViewport?.removeEventListener('resize', syncViewport)
+  window.visualViewport?.removeEventListener('scroll', syncViewport)
   window.removeEventListener('mousemove', onDragMove)
   window.removeEventListener('mouseup', onDragEnd)
   window.removeEventListener('touchmove', onDragMove)

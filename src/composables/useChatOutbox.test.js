@@ -72,7 +72,7 @@ test('an unsent message survives a reload', (t) => {
   assert.equal(sent[0].content, '离线时写的消息')
 })
 
-test('a message that never gets confirmed goes back to the input', (t) => {
+test('a message that never gets confirmed becomes a failed draft without persisting across reloads', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   store.clear()
   const sent = []
@@ -87,6 +87,69 @@ test('a message that never gets confirmed goes back to the input', (t) => {
   assert.deepEqual(outbox.pendingMessages.value, [])
   assert.deepEqual(outbox.failedDrafts.value.map(item => item.content), ['发不出去'])
   assert.deepEqual(JSON.parse(store.get('chat_outbox_v1')), [])
+})
+
+test('timeout exhaustion advances to the next queued message', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  store.clear()
+  const sent = []
+  const outbox = createOutbox(sent)
+  outbox.enqueue('first')
+  outbox.enqueue('second')
+  for (let attempt = 0; attempt < 3; attempt++) t.mock.timers.tick(10000)
+  t.mock.timers.tick(1600)
+  assert.equal(sent.at(-1).content, 'second')
+  assert.deepEqual(outbox.failedDrafts.value.map(item => item.content), ['first'])
+})
+
+for (const code of ['unauthorized', 'invalid_content', 'persistence_failed', 'server_misconfigured']) {
+  test(`terminal ${code} advances the queue`, t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    store.clear()
+    const sent = []
+    const outbox = createOutbox(sent)
+    outbox.enqueue('first')
+    outbox.enqueue('second')
+    for (let i = 0; i < (code === 'persistence_failed' || code === 'server_misconfigured' ? 3 : 1); i++) {
+      outbox.handleSendError(sent[0].clientId, code, 'failed')
+      t.mock.timers.tick(2000)
+    }
+    assert.equal(sent.at(-1).content, 'second')
+  })
+}
+
+test('terminal backend errors preserve server message verbatim and dismissFailed clears draft', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  store.clear()
+  const sent = []
+  const outbox = createOutbox(sent)
+  outbox.enqueue('[reply:m-1]测试文本', '上海')
+  const originalId = sent[0].clientId
+  for (let i = 0; i < 3; i++) {
+    outbox.handleSendError(originalId, 'server_misconfigured', '聊天数据库未配置')
+    t.mock.timers.tick(2000)
+  }
+  assert.equal(outbox.failedDrafts.value[0].content, '[reply:m-1]测试文本')
+  assert.equal(outbox.failedDrafts.value[0].error, '聊天数据库未配置')
+  outbox.dismissFailed(originalId)
+  assert.deepEqual(outbox.failedDrafts.value, [])
+})
+
+test('a late or unrelated ack does not cancel the next message timeout', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  store.clear()
+  const sent = []
+  const outbox = createOutbox(sent)
+  outbox.enqueue('first')
+  outbox.enqueue('second')
+  const firstId = sent[0].clientId
+  outbox.confirm(firstId)
+  t.mock.timers.tick(1600)
+  outbox.confirm(firstId)
+  outbox.confirm('someone-elses-message')
+  t.mock.timers.tick(10000)
+  assert.equal(sent.length, 3)
+  assert.equal(sent[2].clientId, sent[1].clientId)
 })
 
 test('a rate limited message waits and is sent again', (t) => {

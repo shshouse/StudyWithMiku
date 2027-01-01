@@ -92,29 +92,59 @@ export function providerUrl(provider, capability, source, id, bitrate = '320') {
   return url.href
 }
 
-export const mediaUrls = (capability, source, id, bitrate) => id
-  ? (MUSIC_PROVIDERS[capability]?.[source] || []).flatMap(provider => {
-    if (provider === 'direct' && capability === 'cover') return /^https:\/\//.test(id) ? [id] : []
-    return [providerUrl(provider, capability, source, id, bitrate)]
+const text = value => typeof value === 'string' ? value.trim() : ''
+function firstId(...values) {
+  for (const value of values) {
+    const id = Number.isInteger(value) && value > 0 ? String(value) : text(value)
+    if (/^[a-z0-9][\w-]*$/i.test(id) && !/^(?:0+|null|undefined|NaN)$/i.test(id)) return id
+  }
+  return ''
+}
+
+const matchesSource = (value, source) => !value || value === source || (value === 'qq' && source === 'tencent')
+function parseLink(value) {
+  if (!text(value)) return null
+  try {
+    const url = new URL(value, 'https://localhost')
+    return /^https?:$/.test(url.protocol) ? url : null
+  } catch { return null }
+}
+
+// Legacy Meting rows may only carry IDs in links. Neither the host nor an
+// arbitrary CDN query parameter should become part of the playback chain.
+function linkedId(url, source, type) {
+  const params = url?.searchParams
+  if (params?.get('type') !== type || !matchesSource(params.get('server') || params.get('platform'), source)) return ''
+  return firstId(params.get('id'))
+}
+
+function coverUrls(source, picture, picId) {
+  const url = parseLink(picture)
+  const type = url?.searchParams.get('type')
+  const direct = url && /^(?:https?:)?\/\//i.test(picture) && !['pic', 'url', 'lyric', 'lrc'].includes(type)
+    ? url.href.replace(/^http:/, 'https:') : ''
+  const id = linkedId(url, source, 'pic') || firstId(picture, picId)
+  return (MUSIC_PROVIDERS.cover[source] || []).flatMap(provider => {
+    if (provider === 'direct') return direct ? [direct] : []
+    return id ? [providerUrl(provider, 'cover', source, id)] : []
   })
-  : []
+}
+
+export function mediaUrls(capability, source, id, bitrate) {
+  if (!id) return []
+  if (capability === 'cover') return coverUrls(source, id)
+  return (MUSIC_PROVIDERS[capability]?.[source] || []).map(provider => providerUrl(provider, capability, source, id, bitrate))
+}
 
 export function inferIdentity(song, source) {
-  let parsed
-  try { parsed = new URL(song.url || song.music_url || song.musicUrl || '', 'https://localhost') } catch { /* plain metadata */ }
-  return {
-    source,
-    sourceId: String(song.sourceId || (source === 'tencent' ? song.mid || song.songmid : '') || song.id || song.song_id || song.songId || parsed?.searchParams.get('id') || ''),
-  }
+  if (!song || !matchesSource(song.source || song.server, source)) return { source, sourceId: '' }
+  const mid = source === 'tencent' && firstId(song.mid, song.songmid, song.songMid, song.song_mid)
+  const sourceId = firstId(song.sourceId, mid, song.id, song.song_id, song.songId, song.url_id)
+    || linkedId(parseLink(song.url || song.music_url || song.musicUrl), source, 'url')
+  return { source, sourceId }
 }
 
 export const safeText = value => String(value ?? '').replace(/</g, '＜').replace(/>/g, '＞').replace(/"/g, '＂')
-const httpUrl = value => {
-  try {
-    const url = new URL(value)
-    return /^https?:$/.test(url.protocol) ? url.href.replace(/^http:/, 'https:') : ''
-  } catch { return '' }
-}
 
 const AUDIO_RESOLVER_HOSTS = new Set(['api.hk0.cc', 'open.motues.top', 'api.byfuns.top'])
 
@@ -158,28 +188,25 @@ export function resolveAudioUrl(url, { fetchImpl = (...args) => fetch(...args), 
 }
 
 export function normalizeSong(song, source, bitrate = '320') {
+  const name = text(song?.name) || text(song?.title)
+  if (!name) return null
   const identity = inferIdentity(song, source)
-  if (!identity.sourceId || !(song.name || song.title)) return null
+  if (!identity.sourceId) return null
   const audioSources = mediaUrls('audio', source, identity.sourceId, bitrate)
+  if (!audioSources.length) return null
   const picture = song.cover || song.pic || song.picUrl || song.album?.picUrl || song.al?.picUrl || ''
-  let picId = String(song.album?.picId_str || song.album?.picId || song.al?.pic_str || song.al?.pic || song.picId || song.pic_id || '')
-  let directCover = httpUrl(picture)
-  try {
-    const parsed = new URL(picture)
-    if (parsed.searchParams.get('type') === 'pic') {
-      picId = parsed.searchParams.get('id') || picId
-      directCover = ''
-    }
-  } catch { /* absent cover */ }
-  const coverSources = [...new Set((MUSIC_PROVIDERS.cover[source] || []).flatMap(provider => {
-    if (provider === 'direct') return directCover ? [directCover] : []
-    return picId ? [providerUrl(provider, 'cover', source, picId)] : []
-  }))]
+  const albumPic = source === 'tencent'
+    ? firstId(song.album?.mid, song.albummid, song.albumMid, song.album_mid)
+    : firstId(song.album?.picId_str, song.al?.pic_str, song.album?.picId, song.al?.pic)
+  const coverSources = coverUrls(source, picture, firstId(albumPic, song.picId, song.pic_id))
   const artists = song.artist || song.author || song.singer || song.artists || song.ar || []
-  const artist = Array.isArray(artists) ? artists.map(item => item.name || item).join(' / ') : artists
-  const duration = Number(song.dt || song.duration || 0)
+  const artist = (Array.isArray(artists) ? artists : [artists])
+    .map(item => text(item?.name) || text(item)).filter(Boolean).join(' / ')
+  const rawDuration = song.dt || song.duration
+  const seconds = typeof rawDuration === 'number' ? rawDuration : Number(text(rawDuration))
+  const duration = Number.isFinite(seconds) && seconds > 0 ? seconds : 0
   return {
-    name: safeText(song.name || song.title), artist: safeText(artist), ...identity,
+    name: safeText(name), artist: safeText(artist), ...identity,
     duration: duration > 10000 ? duration / 1000 : duration,
     url: audioSources[0] || '', audioSources,
     // Lyrics are resolved lazily by musicPlayback; APlayer inline LRC mode avoids
@@ -188,28 +215,57 @@ export function normalizeSong(song, source, bitrate = '320') {
   }
 }
 
-export function cleanLyrics(text) {
-  return String(text || '').split(/\r?\n/)
-    .filter(line => /^\s*\[(?:\d{1,3}:\d{2}(?:\.\d+)?|(?:ar|ti|al|by|offset):)/i.test(line))
+const timestamp = /^\s*(?:\[\d{1,3}:[0-5]\d(?:\.\d+)?\]\s*)+/
+export function cleanLyrics(value) {
+  return text(value).split(/\r\n?|\n/)
+    .filter(line => timestamp.test(line) || /^\s*\[(?:ar|ti|al|by|offset):[^\]]*\]/i.test(line))
     .map(line => line.replace(/<[^>]*>/g, '')).join('\n')
+}
+
+function parseResponse(body) {
+  const data = JSON.parse(body)
+  const validCode = data?.code === undefined || [0, 200, '0', '200'].includes(data.code)
+  if (!data || !validCode || data.success === false || data.error) throw new Error('Invalid music response')
+  return data
+}
+
+function normalizeRows(rows, source, bitrate, limit = Infinity) {
+  if (!Array.isArray(rows)) return null
+  const songs = []
+  for (const row of rows) {
+    const song = normalizeSong(row, source, bitrate)
+    if (song) songs.push(song)
+    if (songs.length === limit) break
+  }
+  return songs.length ? songs : null
+}
+
+const abortReason = signal => signal.reason || new DOMException('Aborted', 'AbortError')
+function checkAbort(signal) {
+  if (signal?.aborted) throw abortReason(signal)
 }
 
 export function createMusicClient({ fetchImpl = (...args) => fetch(...args), timeoutMs = 6500 } = {}) {
   const lyricCache = new Map()
   const durationCache = new Map()
   async function request(url, signal) {
+    checkAbort(signal)
     const controller = new AbortController()
-    const abort = () => controller.abort(signal.reason)
-    if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError')
+    const abort = () => controller.abort(abortReason(signal))
     signal?.addEventListener('abort', abort, { once: true })
     const timer = setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), timeoutMs)
-    try {
+    // Some WebViews don't reject a pending body read when fetch is aborted.
+    const cancelled = new Promise((_, reject) => {
+      controller.signal.addEventListener('abort', () => reject(abortReason(controller.signal)), { once: true })
+    })
+    const readBody = async () => {
       const response = await fetchImpl(url, { signal: controller.signal })
+      checkAbort(controller.signal)
       if (!response.ok) throw new Error(`Music HTTP ${response.status}`)
-      // Keep timeout and cancellation active while reading the body too.
-      const body = await response.text()
-      if (signal?.aborted) throw signal.reason || new DOMException('Aborted', 'AbortError')
-      return body
+      return response.text()
+    }
+    try {
+      return await Promise.race([readBody(), cancelled])
     } finally {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
@@ -220,11 +276,13 @@ export function createMusicClient({ fetchImpl = (...args) => fetch(...args), tim
     let lastError = new Error(`没有可用的${source}音乐接口`)
     for (const provider of providers) {
       try {
-        const result = parse(await request(providerUrl(provider, capability, source, id), signal), provider)
+        const body = await request(providerUrl(provider, capability, source, id), signal)
+        checkAbort(signal)
+        const result = parse(body, provider)
         if (result !== null && result !== undefined) return result
         throw new Error(`Invalid ${capability} response`)
       } catch (error) {
-        if (signal?.aborted) throw signal.reason || error
+        checkAbort(signal)
         lastError = error
       }
     }
@@ -232,45 +290,37 @@ export function createMusicClient({ fetchImpl = (...args) => fetch(...args), tim
   }
   async function searchSongs(keyword, bitrate, signal, source = 'netease') {
     return chain('search', source, keyword.trim(), (body, provider) => {
-      const data = JSON.parse(body)
-      if (data.code !== undefined && ![0, 200].includes(data.code)) return null
+      const data = parseResponse(body)
       const rows = provider === 'yezau' ? data.result?.songs : provider === 'hk0' ? data.data?.list : data
-      if (!Array.isArray(rows)) return null
-      // An empty valid search is not a transport failure.
-      return rows.slice(0, 20).map(song => normalizeSong(song, source, bitrate)).filter(Boolean)
+      // Only an explicitly empty search is a success; all-invalid rows retry.
+      if (Array.isArray(rows) && !rows.length) return []
+      if (provider === 'yezau' && rows === undefined && data.result?.songCount === 0) return []
+      return normalizeRows(rows, source, bitrate, 20)
     }, signal)
   }
   async function fetchPlaylist(source, id, bitrate, signal) {
     return chain('playlist', source, id, (body, provider) => {
-      const data = JSON.parse(body)
+      const data = parseResponse(body)
       const rows = provider === 'yezau' ? data.playlist?.tracks : data
-      if (!Array.isArray(rows) || !rows.length) return null
-      const songs = rows.map(song => normalizeSong(song, source, bitrate)).filter(song => song?.url)
-      return songs.length ? songs : null
+      return normalizeRows(rows, source, bitrate)
     }, signal)
   }
   async function fetchLyrics(source, id, { signal } = {}) {
+    checkAbort(signal)
     const key = `${source}:${id}`
     if (lyricCache.has(key)) return lyricCache.get(key)
-    const text = await chain('lyric', source, id, (body, provider) => {
-      const parsed = ['yezau', 'paugram', 'hk0', 'motues'].includes(provider) ? JSON.parse(body) : null
-      const main = provider === 'paugram' ? parsed?.lyric
-        : provider === 'yezau' ? parsed?.lrc?.lyric
-        : provider === 'hk0' ? parsed?.data?.lyric || parsed?.data?.lrc
-        : provider === 'motues' ? parsed?.lyric
-        : body
-      const translated = provider === 'paugram' ? parsed?.sub_lyric
-        : provider === 'yezau' ? parsed?.tlyric?.lyric
-        : provider === 'hk0' ? parsed?.data?.tlyric?.lyric || parsed?.data?.trans
-        : provider === 'motues' ? parsed?.tlyric
-        : ''
-      const cleaned = cleanLyrics(main)
-      // Metadata-only/HTML/empty responses must fall through to the next API.
-      if (!/\[\d{1,3}:\d{2}/.test(cleaned)) return null
-      return [cleaned, cleanLyrics(translated)].filter(Boolean).join('\n')
+    const lyrics = await chain('lyric', source, id, (body, provider) => {
+      const parsed = ['yezau', 'paugram', 'hk0', 'motues'].includes(provider) ? parseResponse(body) : null
+      const data = provider === 'hk0' ? parsed.data : parsed
+      const main = parsed ? data?.lyric || data?.lrc : body
+      const translated = data?.sub_lyric || data?.tlyric || data?.trans
+      const cleaned = cleanLyrics(main?.lyric ?? main)
+      if (!cleaned.split('\n').some(line => timestamp.test(line) && line.replace(timestamp, '').trim())) return null
+      return [cleaned, cleanLyrics(translated?.lyric ?? translated)].filter(Boolean).join('\n')
     }, signal)
-    lyricCache.set(key, text)
-    return text
+    checkAbort(signal)
+    lyricCache.set(key, lyrics)
+    return lyrics
   }
   async function getAudioDuration(source, id, { signal } = {}) {
     const key = `${source}:${id}`

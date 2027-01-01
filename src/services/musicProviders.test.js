@@ -1,9 +1,43 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { MUSIC_PROVIDERS, cleanLyrics, createMusicClient, normalizeSong, providerUrl, resolveAudioUrl } from './musicProviders.js'
+import { MUSIC_PROVIDERS, cleanLyrics, createMusicClient, mediaUrls, normalizeSong, providerUrl, resolveAudioUrl } from './musicProviders.js'
 import { getCoverApi } from './meting.js'
 
 const response = data => ({ ok: true, text: async () => typeof data === 'string' ? data : JSON.stringify(data) })
+
+function mockResponses(...bodies) {
+  const calls = []
+  const client = createMusicClient({ fetchImpl: async url => {
+    calls.push(new URL(url).hostname)
+    return response(bodies.shift())
+  } })
+  return { client, calls }
+}
+
+test('search retries malformed results but keeps good rows and counts only valid songs toward the limit', async () => {
+  const rows = Array.from({ length: 21 }, (_, i) => ({ id: i + 1, name: 'ok', artists: [null, {}, { name: 'artist' }] }))
+  const { client, calls } = mockResponses(
+    { result: { songs: [{ name: 'missing' }, { name: 'bad', id: {} }, { name: '   ', id: 1 }] } },
+    { code: 500, data: { list: [] } },
+    [null, { name: 'bad', id: ' ' }, ...rows],
+  )
+  const songs = await client.searchSongs('test')
+  assert.deepEqual(calls, ['music.api.yezau.com', 'api.hk0.cc', 'open.motues.top'])
+  assert.equal(songs.length, 20)
+  assert.equal(songs[0].artist, 'artist')
+  assert.equal(songs[19].sourceId, '20')
+})
+
+test('valid empty searches stop immediately; exhausted malformed searches reject', async () => {
+  for (const result of [{ songs: [] }, { songCount: 0 }]) {
+    const { client, calls } = mockResponses({ code: 200, result })
+    assert.deepEqual(await client.searchSongs('test'), [])
+    assert.deepEqual(calls, ['music.api.yezau.com'])
+  }
+  const { client, calls } = mockResponses([{ name: 'missing' }], { data: { list: [{ id: 1, name: {} }] } })
+  await assert.rejects(client.searchSongs('test', '320', undefined, 'tencent'), /Invalid search/)
+  assert.deepEqual(calls, ['api.qijieya.cn', 'api.hk0.cc'])
+})
 
 test('search metadata never supplies audio or lyric providers', async () => {
   const calls = []
@@ -36,15 +70,80 @@ test('playlist fails over in fixed order and reconstructs media providers', asyn
   assert.equal(new URL(song.url).searchParams.get('br'), '2000')
 })
 
+test('playlist retries invalid rows, API errors and empty lists; legacy links supply scoped IDs only', async () => {
+  const { client, calls } = mockResponses(
+    [{ name: 'cdn', url: 'https://old.example/a.mp3?id=42' }, { name: 'wrong', url: '?server=tencent&type=url&id=42' }],
+    { code: 403, playlist: { tracks: [{ id: 3, name: 'stale' }] } },
+    [], '<html>bad</html>',
+    [null, { name: 'no ID', url: '?type=pic&id=42' }, {
+      title: 'legacy', url: 'https://old.example/?server=netease&type=url&id=8&auth=old',
+      pic: 'https://old.example/?type=pic&id=99', lrc: 'https://old.example/?type=lrc&id=8',
+    }],
+  )
+  const songs = await client.fetchPlaylist('netease', '1')
+  assert.deepEqual(calls, ['api.qijieya.cn', 'music.api.yezau.com', 'api.moeyao.cn', 'api.injahow.cn', 'open.motues.top'])
+  assert.deepEqual(songs.map(s => s.sourceId), ['8'])
+  assert.equal(songs[0].lrc, '')
+  assert.deepEqual(songs[0].audioSources, mediaUrls('audio', 'netease', '8'))
+  assert.deepEqual(songs[0].coverSources, mediaUrls('cover', 'netease', '99'))
+})
+
+test('song, album and picture IDs stay scoped to the selected platform', () => {
+  const row = { id: '42', name: 'test', artist: 'artist', songMid: 'qqTrack', album: { mid: 'qqAlbum', picId_str: '1234567890123456789' } }
+  const qq = normalizeSong(row, 'tencent')
+  assert.equal(qq.sourceId, 'qqTrack')
+  assert.deepEqual(qq.coverSources, ['qijieya', 'injahow'].map(p => providerUrl(p, 'cover', 'tencent', 'qqAlbum')))
+  const netease = normalizeSong({ ...row, cover: 'http://cdn.example/cover.png' }, 'netease')
+  const mirrors = ['qijieya', 'injahow'].map(p => providerUrl(p, 'cover', 'netease', row.album.picId_str))
+  assert.equal(netease.sourceId, '42')
+  assert.deepEqual(mediaUrls('cover', 'netease', row.album.picId_str), mirrors)
+  assert.deepEqual(netease.coverSources, ['https://cdn.example/cover.png', ...mirrors])
+  assert.deepEqual(mediaUrls('cover', 'netease', 'https://cdn.example/cover.png'), ['https://cdn.example/cover.png'])
+  assert.deepEqual(mediaUrls('cover', 'tencent', '?server=netease&type=pic&id=8'), [])
+  assert.deepEqual(normalizeSong({ id: 1, name: 'no art' }, 'netease').coverSources, [])
+})
+
 test('lyric fallback ignores HTML and caches successful timed lyrics', async () => {
-  const calls = []
-  const client = createMusicClient({ fetchImpl: async url => {
-    calls.push(new URL(url).hostname)
-    return response(calls.length === 1 ? { lrc: { lyric: '<html>error</html>' } } : '<b>PHP warning</b>\n[00:01.00]hello\n[00:02.00]<img src=x onerror=bad>world')
-  } })
+  const { client, calls } = mockResponses(
+    { lyric: '<html>error</html>' }, { lrc: { lyric: '[ti:metadata]' } },
+    '<b>PHP warning</b>\n[00:01.00]hello\n[00:02.00]<img src=x onerror=bad>world',
+  )
   assert.equal(await client.fetchLyrics('netease', '2'), '[00:01.00]hello\n[00:02.00]world')
   assert.equal(await client.fetchLyrics('netease', '2'), '[00:01.00]hello\n[00:02.00]world')
   assert.deepEqual(calls, ['api.paugram.com', 'music.api.yezau.com', 'api.qijieya.cn'])
+})
+
+test('lyrics require a complete timestamp and content, not metadata, error payloads or empty tags', async () => {
+  const { client, calls } = mockResponses(
+    { lyric: '[ti:demo [00:01]]' }, { lrc: { lyric: '[00:00.50]<b></b>' } },
+    '[00:01broken\n[00:80]invalid', { code: 500, data: { lyric: '[00:01]error' } },
+    { lyric: '[00:01][00:02.00]ok', tlyric: '[00:01]translation' },
+    '[00:01]other platform',
+  )
+  assert.equal(await client.fetchLyrics('netease', '1'), '[00:01][00:02.00]ok\n[00:01]translation')
+  assert.equal(await client.fetchLyrics('tencent', '1'), '[00:01]other platform')
+  assert.deepEqual(calls, ['api.paugram.com', 'music.api.yezau.com', 'api.qijieya.cn', 'api.hk0.cc', 'open.motues.top', 'api.qijieya.cn'])
+})
+
+test('abort interrupts an uncooperative body read and prevents fallback or stale lyric caching', async () => {
+  const controller = new AbortController()
+  let finish
+  let calls = 0
+  const client = createMusicClient({ fetchImpl: async () => {
+    if (++calls > 1) return response({ lyric: '[00:02]fresh' })
+    return { ok: true, text: () => new Promise(resolve => {
+      finish = () => resolve(JSON.stringify({ lyric: '[00:01]stale' }))
+      queueMicrotask(() => controller.abort())
+    }) }
+  } })
+  const options = { signal: controller.signal }
+  await assert.rejects(client.fetchLyrics('netease', '1', options), { name: 'AbortError' })
+  assert.equal(calls, 1)
+  finish()
+  assert.equal(await client.fetchLyrics('netease', '1'), '[00:02]fresh')
+  await assert.rejects(client.fetchLyrics('netease', '1', options), { name: 'AbortError' })
+  await assert.rejects(client.searchSongs('test', '320', controller.signal), { name: 'AbortError' })
+  assert.equal(calls, 2)
 })
 
 test('external abort stops the provider chain immediately', async () => {

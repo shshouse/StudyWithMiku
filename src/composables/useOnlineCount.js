@@ -2,6 +2,8 @@ import { ref, onMounted, onUnmounted, watch, unref } from 'vue'
 import { useChatOutbox } from './useChatOutbox.js'
 
 const HISTORY_PAGE_SIZE = 50
+const HISTORY_PAGE_LIMIT = 100
+const MAX_MESSAGES = 500
 const PING_INTERVAL_MS = 25000
 const CONNECTION_STALE_MS = 45000
 const RECONNECT_BASE_MS = 1000
@@ -71,12 +73,13 @@ export function useOnlineCount(wsUrl, options = {}) {
     return false
   }
 
-  const loadMoreMessages = () => {
+  const loadMoreMessages = (limit = HISTORY_PAGE_SIZE) => {
     if (isLoadingHistory.value) return false
-    if (!hasMoreHistory.value) return false
+    if (!hasMoreHistory.value || messages.value.length >= MAX_MESSAGES) return false
     const cursor = getOldestCursor(messages.value)
     if (!cursor) return false
-    const ok = sendMessage({ type: 'load_history', before: cursor, limit: HISTORY_PAGE_SIZE })
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit) || HISTORY_PAGE_SIZE), HISTORY_PAGE_LIMIT)
+    const ok = sendMessage({ type: 'load_history', before: cursor, limit: safeLimit })
     if (ok) {
       isLoadingHistory.value = true
       pendingLoadCursor = cursor
@@ -108,7 +111,8 @@ export function useOnlineCount(wsUrl, options = {}) {
       return
     }
 
-    messages.value = dedupAndSort([...messages.value, normalized])
+    messages.value = dedupAndSort([...messages.value, normalized]).slice(-MAX_MESSAGES)
+    if (messages.value.length >= MAX_MESSAGES) hasMoreHistory.value = false
   }
 
   const outbox = useChatOutbox({
@@ -154,8 +158,8 @@ export function useOnlineCount(wsUrl, options = {}) {
             const incoming = Array.isArray(data.messages)
               ? data.messages.map(normalizeChatMessage).filter(Boolean)
               : []
-            messages.value = dedupAndSort([...incoming, ...messages.value])
-            hasMoreHistory.value = !!data.hasMore
+            messages.value = dedupAndSort([...incoming, ...messages.value]).slice(-MAX_MESSAGES)
+            hasMoreHistory.value = !!data.hasMore && messages.value.length < MAX_MESSAGES
             isLoadingHistory.value = false
             pendingLoadCursor = null
           }
@@ -163,9 +167,8 @@ export function useOnlineCount(wsUrl, options = {}) {
             const incoming = Array.isArray(data.messages)
               ? data.messages.map(normalizeChatMessage).filter(Boolean)
               : []
-            // Prepend older messages, dedup against current list
-            messages.value = dedupAndSort([...incoming, ...messages.value])
-            hasMoreHistory.value = !!data.hasMore
+            messages.value = dedupAndSort([...incoming, ...messages.value]).slice(-MAX_MESSAGES)
+            hasMoreHistory.value = !!data.hasMore && messages.value.length < MAX_MESSAGES
             isLoadingHistory.value = false
             pendingLoadCursor = null
           }
@@ -204,7 +207,6 @@ export function useOnlineCount(wsUrl, options = {}) {
             } else {
               chatError.value = data.message || '连接异常'
             }
-            // Release the loading lock so the user can retry/scroll again
             if (data.code === 'rate_limited' && pendingLoadCursor !== null) {
               isLoadingHistory.value = false
               pendingLoadCursor = null

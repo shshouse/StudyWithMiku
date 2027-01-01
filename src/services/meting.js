@@ -1,6 +1,7 @@
 import { songNameMap } from '../data/songNameMap.js'
 import { createMusicClient, METING_BASES, MUSIC_PROVIDERS } from './musicProviders.js'
-export { MUSIC_PROVIDERS } from './musicProviders.js'
+import { WORKER_API_BASE, fetchJsonWithTimeout } from '../utils/workerApi.js'
+export { MUSIC_PROVIDERS, safeText as defuseHtml } from './musicProviders.js'
 
 export const DEFAULT_PLAYLIST_ID = '17543418420'
 export const DEFAULT_BITRATE = '2000'
@@ -9,28 +10,30 @@ export const BITRATE_OPTIONS = [
   { value: '320', label: '标准音质' },
 ]
 
-// Fixed per-capability provider order, shared in dev and production. There is
-// deliberately no active global Meting endpoint that leaks into other tasks.
+// Each capability selects its own providers; metadata never changes the audio chain.
 const client = createMusicClient()
 export const searchSongs = client.searchSongs
 export const fetchLyrics = client.fetchLyrics
 export const getAudioDuration = client.getAudioDuration
-export const getCoverApi = () => METING_BASES[MUSIC_PROVIDERS.cover.netease.find(provider => provider !== 'direct')]
+export const getCoverApi = (source = 'netease', index = 0) => {
+  const mirrors = (MUSIC_PROVIDERS.cover[source] || []).filter(provider => provider !== 'direct')
+  return METING_BASES[mirrors[index]] || ''
+}
 export const SEARCH_SOURCES = [
   { value: 'netease', label: '网易云' },
   { value: 'tencent', label: 'QQ音乐' },
 ]
 
-export async function fetchPlaylist(source = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE) {
+export async function fetchPlaylist(source = 'netease', id = DEFAULT_PLAYLIST_ID, bitrate = DEFAULT_BITRATE, { signal } = {}) {
   try {
-    const songs = await client.fetchPlaylist(source, id, bitrate)
+    const songs = await client.fetchPlaylist(source, id, bitrate, signal)
+    if (source !== 'netease' || id !== DEFAULT_PLAYLIST_ID) return songs
     return songs.map(song => {
-      const original = song.name
-      const clean = original.replace(/\s*-\s*STUDY WITH MIKU ver.\s*-\s*$/, '')
-      return { ...song, name: id === DEFAULT_PLAYLIST_ID && songNameMap[clean] ? songNameMap[clean] : original }
+      const clean = song.name.replace(/\s*-\s*STUDY WITH MIKU ver.\s*-\s*$/, '')
+      return { ...song, name: songNameMap[clean] || song.name }
     })
   } catch (error) {
-    console.error('所有歌单接口均不可用', error)
+    if (!signal?.aborted) console.error('所有歌单接口均不可用', error)
     return []
   }
 }
@@ -43,11 +46,19 @@ export const saveConfig = (platform, id) => {
   localStorage.setItem('music_platform', platform)
   localStorage.setItem('music_id', id)
 }
+
 const nameCache = new Map()
 export async function fetchPlaylistName(source, id) {
   const key = `${source}:${id}`
   if (nameCache.has(key)) return nameCache.get(key)
-  const name = await client.fetchPlaylistName(source, id)
+  let name = await client.fetchPlaylistName(source, id)
+  if (!name && WORKER_API_BASE && source && id) {
+    const params = new URLSearchParams({ platform: source, id })
+    try {
+      const data = await fetchJsonWithTimeout(`${WORKER_API_BASE}/playlist-name?${params}`, { timeoutMs: 4000 })
+      if (typeof data?.name === 'string') name = data.name.trim()
+    } catch { /* Playlist labels are optional. */ }
+  }
   if (name) nameCache.set(key, name)
   return name
 }
